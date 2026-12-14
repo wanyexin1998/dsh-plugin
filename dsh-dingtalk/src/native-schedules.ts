@@ -49,7 +49,7 @@ interface Turn {
   number: number
   count: number
   interactive?: InteractiveInput
-  scheduled?: { input: string; delivery?: Delivery }
+  scheduled?: { input: string; delivery?: Delivery; admitted?: boolean }
   final: string[]
 }
 
@@ -189,13 +189,14 @@ export class NativeSchedules {
       accepts: (agent, input) => {
         const turn = this.turns.get(agent.id)
         const scheduled = turn?.scheduled
-        return (
+        const allowed =
           !!scheduled?.delivery &&
           turn?.agent === agent &&
           turn.count === 1 &&
           scheduled.input === input.id &&
           !!this.live(agent, scheduled.delivery.origin)
-        )
+        if (scheduled && turn?.agent === agent && scheduled.input === input.id) scheduled.admitted = allowed
+        return allowed
       },
     })
     this.host = host
@@ -276,7 +277,7 @@ export class NativeSchedules {
       scheduled
         ? (name) => {
             const delivery = scheduled.delivery
-            if (turn.count !== 1 || !delivery) return undefined
+            if (turn.count !== 1 || !delivery || !scheduled.admitted) return undefined
             const binding = this.live(agent, delivery.origin)
             return binding && this.deps.query(name, binding)
           }
@@ -397,7 +398,7 @@ export class NativeSchedules {
     const { delivery, input } = scheduled
     if (!delivery) return
     const ledger = this.ledger(delivery)
-    const binding = turn.count === 1 && this.live(turn.agent, delivery.origin)
+    const binding = scheduled.admitted && turn.count === 1 && this.live(turn.agent, delivery.origin)
     if (!binding) ledger.mark(delivery, input, { phase: 'blocked' })
     else {
       const text = turn.final.join('\n\n').trim()

@@ -132,12 +132,26 @@ test('a private native task survives restart and sends only the report from its 
   assert.equal(f.sent.length, 1)
 })
 
-test('a delivered failure notice is distinct from model completion and is not sent twice', async (t) => {
+test('a claim refused before Host admission grants no tools, sends no failure notice and remains reviewable', async (t) => {
   const f = await setup(t)
   const manager = f.manager()
   const task = f.create(manager)
   const { agent } = await claim(f, manager, task, 2)
+  assert.equal(f.query()('mcp__doris__exec_query'), undefined)
+  manager.event(agent.id, { type: 'turn/end', data: { turn: 2, reason: { kind: 'cancelled' } } })
+  await manager.drain()
+  assert.equal(f.sent.length, 0)
+  assert.equal(f.adapter().status(task), 'review')
+  assert.throws(() => f.adapter().authorize(task, 'dispatch'), /scheduled_receipt_review_required/)
+})
+
+test('a delivered failure notice is distinct from model completion and is not sent twice', async (t) => {
+  const f = await setup(t)
+  const manager = f.manager()
+  const task = f.create(manager)
+  const { agent, input } = await claim(f, manager, task, 2)
   const adapter = f.adapter()
+  assert.equal(adapter.accepts(agent, input), true)
   for (const action of ['arm', 'manual', 'archive', 'cleanup', 'delete', 'edit'])
     assert.throws(() => adapter.authorize(task, action), /scheduled_receipt_review_required/)
   manager.event(agent.id, { type: 'turn/end', data: { turn: 2, reason: { kind: 'cancelled' } } })
