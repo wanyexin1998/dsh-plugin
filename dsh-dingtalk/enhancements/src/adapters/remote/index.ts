@@ -14,6 +14,7 @@ import type { ManagedConnection } from '../../host/managed-connection.js';
 import type { BrowserContext } from '../../host/oauth.js';
 
 export interface RemoteSettings {
+  firstOAuth?: boolean;
   seatIdentity?: { corpId: string; userId: string };
   endpoint: RemoteEndpoint;
   trustedOrigins: string[];
@@ -46,7 +47,9 @@ export function parseRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remot
   if (trusted.length === 0 || trusted.length > 16) throw new ConnectionServiceError('local_configuration_invalid');
   const seatIdentity = env.CELLGENT_DINGTALK_USER_ID === undefined ? undefined :
     parseProfile(`${env.CELLGENT_DINGTALK_CORP_ID ?? ''}:${env.CELLGENT_DINGTALK_USER_ID}`);
-  return { ...(seatIdentity ? { seatIdentity } : {}), endpoint, trustedOrigins: [...new Set(trusted.map(item => origin(item, testTransport)))], testTransport };
+  const firstOAuth = env.CELLGENT_DWS_FIRST_OAUTH === '1';
+  if (firstOAuth && (!seatIdentity || !socketPath || testTransport)) throw new ConnectionServiceError('local_configuration_invalid');
+  return { ...(firstOAuth && { firstOAuth }), ...(seatIdentity ? { seatIdentity } : {}), endpoint, trustedOrigins: [...new Set(trusted.map(item => origin(item, testTransport)))], testTransport };
 }
 function browserContext(input: unknown, settings: RemoteSettings): BrowserContext {
   if (!isJsonObject(input)) throw new ConnectionServiceError('invalid_request');
@@ -148,6 +151,19 @@ export async function createRemoteConnection(settings: RemoteSettings, limits: E
       return { status: 'failed', reasonCode, retryable: reasonCode === 'service_unavailable' };
     }
   };
+  const invokeFor: ManagedConnection['invokeFor'] = async (principal, input, callOptions) => {
+    if (settings.seatIdentity && (settings.seatIdentity.corpId !== principal.corpId || settings.seatIdentity.userId !== principal.userId))
+      return { status: 'denied', reasonCode: 'identity_mismatch', retryable: false };
+    try {
+      const { status, identity: current } = await readStatus(callOptions);
+      if (status.state !== 'connected')
+        return status.state === 'unlinked' ? { status: 'auth_required', reasonCode: 'not_connected' } : { status: 'failed', reasonCode: status.reasonCode ?? 'connection_unknown', retryable: false };
+      if (!current || current.corpId !== principal.corpId || current.userId !== principal.userId) return { status: 'denied', reasonCode: 'identity_mismatch', retryable: false };
+    } catch (error) {
+      return { status: 'failed', reasonCode: error instanceof ConnectionServiceError ? error.reasonCode : 'service_unavailable', retryable: true };
+    }
+    return invoke(input, callOptions, `${principal.corpId}:${principal.userId}`);
+  };
   const backend: DingtalkBackend = {
     mode: 'connector',
     async status(call) {
@@ -174,6 +190,10 @@ export async function createRemoteConnection(settings: RemoteSettings, limits: E
     },
     async invoke(input, callOptions) {
       const seat = settings.seatIdentity;
+      if (settings.firstOAuth) {
+        if (!seat) return { status: 'denied', reasonCode: 'identity_mismatch', retryable: false };
+        return invokeFor(seat, input, callOptions);
+      }
       return invoke(input, callOptions, seat ? `${seat.corpId}:${seat.userId}` : undefined);
     },
     async disconnect() {
@@ -221,19 +241,7 @@ export async function createRemoteConnection(settings: RemoteSettings, limits: E
   };
   return {
     backend,
-    async invokeFor(principal, input, callOptions) {
-      if (settings.seatIdentity && (settings.seatIdentity.corpId !== principal.corpId || settings.seatIdentity.userId !== principal.userId))
-        return { status: 'denied', reasonCode: 'identity_mismatch', retryable: false };
-      try {
-        const { status, identity: current } = await readStatus(callOptions);
-        if (status.state !== 'connected')
-          return status.state === 'unlinked' ? { status: 'auth_required', reasonCode: 'not_connected' } : { status: 'failed', reasonCode: status.reasonCode ?? 'connection_unknown', retryable: false };
-        if (!current || current.corpId !== principal.corpId || current.userId !== principal.userId) return { status: 'denied', reasonCode: 'identity_mismatch', retryable: false };
-      } catch (error) {
-        return { status: 'failed', reasonCode: error instanceof ConnectionServiceError ? error.reasonCode : 'service_unavailable', retryable: true };
-      }
-      return invoke(input, callOptions, `${principal.corpId}:${principal.userId}`);
-    },
+    invokeFor,
     ui: (browser, context, action) => ui.run({ browser, context }, action),
     context: (input: unknown) => browserContext(input, settings),
     async cancel(id: string, browser: string) {

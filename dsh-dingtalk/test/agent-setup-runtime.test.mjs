@@ -50,6 +50,27 @@ mock.module('../lib/inbound-source.js', { namedExports: { RobotStreamSource } })
 mock.module('../lib/digital-employee-runtime.js', { namedExports: { DwsDigitalEmployeeSource } })
 const { apply, Config } = await import('../lib/index.js')
 
+test('首开只允许本人 OAuth，即使误装旧机器人配置也不读凭据或启动通道', async () => {
+  const previous = process.env.CELLGENT_DWS_FIRST_OAUTH
+  process.env.CELLGENT_DWS_FIRST_OAUTH = '1'
+  try {
+    const ctx = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('unexpected robot host access')
+        },
+      },
+    )
+    await apply(ctx, Config({ nativeScheduledTasks: true, robotConnection: { enabled: true } }))
+    assert.equal(sources.length, 0)
+    assert.equal(bridges.length, 0)
+  } finally {
+    if (previous === undefined) delete process.env.CELLGENT_DWS_FIRST_OAUTH
+    else process.env.CELLGENT_DWS_FIRST_OAUTH = previous
+  }
+})
+
 for (const preset of ['success', 'missing', 'resolve-failed']) {
   test(`公开 apply：机器人与数字员工严格 setup，preset ${preset}，创建/恢复/补装/回滚重试`, async (t) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-sc-'))

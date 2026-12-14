@@ -1,7 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createUIRpc } from '../lib/host/ui-rpc.js';
+import { browserAuthority, createUIRpc } from '../lib/host/ui-rpc.js';
 import { normalizeDwsError } from '../lib/adapters/local/errors.js';
+test('a managed login uses its own Peer and loses its settings capability when the grant changes', async () => {
+  const routes = new Map();
+  const before = new AbortController();
+  let grant = before;
+  const browser = { id: 'employee-login', principal: { kind: 'owner' }, signal: new AbortController().signal };
+  const placeholder = { ...browser, id: 'placeholder' };
+  const api = { ...browser, id: 'owner-api' };
+  let peer = browser;
+  const connection = { browserPeer: placeholder, admit: () => ({ peer }), fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } };
+  const authority = browserAuthority({ get: key => key === 'cellgentAccess' ? { browser: candidate => candidate === browser ? grant : undefined } : undefined }, connection, true);
+  const cleanup = createUIRpc(connection, { ui: async (_id, _context, action) => action() },
+    { status: async () => ({ state: 'unlinked' }) }, undefined, authority);
+  const call = async (method, payload) => {
+    const response = await routes.get('/api/dsh-dingtalk/' + method).fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/' + method, {
+      method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'dsh-dingtalk/' + method, payload }),
+    }));
+    return (await response.json()).result;
+  };
+  try {
+    const context = { origin: 'http://127.0.0.1:3000', returnPath: '/session/test' };
+    for (peer of [placeholder, api]) assert.equal((await call('bootstrap', { context })).ok, false);
+    peer = browser;
+    const { browserId } = (await call('bootstrap', { context })).value;
+    assert.equal((await call('status', { browserId })).ok, true);
+    before.abort();
+    assert.equal((await call('status', { browserId })).ok, false);
+    grant = new AbortController();
+    assert.equal((await call('status', { browserId })).ok, false);
+    const fresh = (await call('bootstrap', { context, browserId })).value.browserId;
+    assert.notEqual(browserId, fresh);
+    assert.equal((await call('status', { browserId: fresh })).ok, true);
+    assert.equal(browserAuthority({ get: () => undefined }, connection, true)(placeholder), undefined);
+  } finally { await cleanup(); }
+});
 for (const origin of ['http://127.0.0.1:3000', 'dsh-app://app']) test(`UI carrier/owner/capability and single-use revoke confirmation: ${origin}`, async () => {
   let epoch = 0, disconnected = 0, disposed = 0;
   const owner = { id: 'browser', principal: { kind: 'owner' } };

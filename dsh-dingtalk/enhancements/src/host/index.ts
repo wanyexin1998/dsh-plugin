@@ -6,7 +6,7 @@ import { loadLocalSettings } from '../adapters/local/settings.js';
 import { loadPrivateSettings } from './private-settings.js';
 import { createManagedConnection } from './managed-connection.js';
 import { createRemoteConnectionFor } from '../adapters/remote/index.js';
-import { createUIRpc } from './ui-rpc.js';
+import { browserAuthority, createUIRpc } from './ui-rpc.js';
 import type { HostConnection } from './ui-rpc.js';
 import { catalog } from '../catalog/index.js';
 import type { ToolHost } from './tool.js';
@@ -25,6 +25,8 @@ export const name = 'dsh-dingtalk';
 export const provide = ['dingtalkConnection', 'dingtalkImTools', 'dingtalkTemplateReads'];
 export async function apply(ctx: Context, config: unknown): Promise<void> {
   const parsed = parseHostConfig(config);
+  const firstOAuth = process.env.CELLGENT_DWS_FIRST_OAUTH === '1';
+  if (firstOAuth && parsed.mode !== 'connector') throw new Error('dsh-dingtalk: first OAuth requires the managed Connector');
   const profile = ctx.get('profileContext') as { dir?: string } | undefined;
   // The backend is selected by explicit config. `connector` talks to the standalone server-side
   // Connector over its private channel; `local` keeps the existing single-user desktop behavior.
@@ -47,7 +49,9 @@ export async function apply(ctx: Context, config: unknown): Promise<void> {
   });
   ctx.inject(['connection', 'webServer'], scope => {
     const connection = (scope as unknown as { connection: HostConnection }).connection;
-    scope.effect(() => createUIRpc(connection, managed, owner.service, () => scope.get('dingtalkRelay') as import('./ui-rpc.js').RelayControl | undefined));
+    const authorize = browserAuthority(scope, connection, firstOAuth || process.env.CELLGENT_EMPLOYEE_ID !== undefined);
+    const relay = () => firstOAuth ? undefined : scope.get('dingtalkRelay') as import('./ui-rpc.js').RelayControl | undefined;
+    scope.effect(() => createUIRpc(connection, managed, owner.service, relay, authorize));
   });
   ctx.inject(['tools'], scope => { (scope as unknown as { tools: { register(tool: ReturnType<typeof dingtalkTool>): unknown } }).tools.register(dingtalkTool(owner.service, () => ({ approval: scope.get('approval'), workingDirectory: scope.get('workingDirectory') } as ToolHost), parsed.confirmationAllowlist)); });
   ctx.inject(['skills'], async scope => {

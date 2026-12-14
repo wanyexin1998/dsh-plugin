@@ -79,6 +79,8 @@ export const inject = ['agents', 'agentDefaultModel', 'credentials', 'llm', 'din
 export { Config }
 
 export async function apply(ctx: Context, config: Config): Promise<void> {
+  // A first OAuth seat must not restore a robot or channel from a previous profile.
+  if (process.env.CELLGENT_DWS_FIRST_OAUTH === '1') return
   const log = (line: string) => console.log(`[dsh-dingtalk ${new Date().toTimeString().slice(0, 8)}] ${line}`)
 
   const credentialProvider = (ctx as any).credentials as

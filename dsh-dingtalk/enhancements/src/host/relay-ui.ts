@@ -4,7 +4,7 @@ import { parseConfig } from '../shared/config.js';
 import { ConnectionServiceError } from '../shared/models.js';
 import type { AuthorizationContext, CallOptions, DingtalkBackend, InvokeInput, InvokeResult } from '../shared/models.js';
 import type { ManagedConnection } from './managed-connection.js';
-import { createUIRpc } from './ui-rpc.js';
+import { browserAuthority, createUIRpc } from './ui-rpc.js';
 import type { HostConnection, RelayControl } from './ui-rpc.js';
 import type { BrowserContext } from './oauth.js';
 import { createRemoteConnectionFor } from '../adapters/remote/index.js';
@@ -77,6 +77,7 @@ function relaySurface(env: NodeJS.ProcessEnv): ManagedConnection {
  * @param config - plugin config, `{ mode?: 'local' | 'connector' }`.
  */
 export async function apply(ctx: Context, config: unknown): Promise<void> {
+  if (process.env.CELLGENT_DWS_FIRST_OAUTH === '1') return;
   const parsed = parseConfig(config == null ? {} : config);
   const managed = parsed.mode === 'connector'
     ? await createRemoteConnectionFor(process.env, parsed.execution)
@@ -85,6 +86,7 @@ export async function apply(ctx: Context, config: unknown): Promise<void> {
   ctx.effect(() => () => { void owner.dispose(); });
   ctx.inject(['connection', 'webServer'], (scope: Context) => {
     const connection = scope.get('connection') as HostConnection;
-    scope.effect(() => createUIRpc(connection, managed, owner.service, () => scope.get('dingtalkRelay') as RelayControl | undefined));
+    const authorize = browserAuthority(scope, connection, process.env.CELLGENT_EMPLOYEE_ID !== undefined);
+    scope.effect(() => createUIRpc(connection, managed, owner.service, () => scope.get('dingtalkRelay') as RelayControl | undefined, authorize));
   });
 }

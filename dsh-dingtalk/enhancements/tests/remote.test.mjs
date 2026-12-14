@@ -80,6 +80,39 @@ test('mode selection accepts connector and still rejects cellgent; remote settin
     ['https://dsh.test'],
   );
 });
+test('first OAuth requires a managed socket and a fixed employee, then unlocks only that account', async () => {
+  const env = { CELLGENT_DWS_FIRST_OAUTH: '1', DSH_DINGTALK_CONNECTOR_SOCKET: '/run/dsh-connector/dsh.sock', DSH_DINGTALK_TRUSTED_ORIGINS: 'https://dsh.test' };
+  assert.throws(() => parseRemoteSettings(env), { reasonCode: 'local_configuration_invalid' });
+  const controls = { ...env, CELLGENT_DINGTALK_CORP_ID: 'test-corp', CELLGENT_DINGTALK_USER_ID: 'test-user' };
+  assert.equal(parseRemoteSettings(controls).firstOAuth, true);
+  assert.throws(() => parseRemoteSettings({ ...controls, DSH_DINGTALK_CONNECTOR_ALLOW_TEST_TRANSPORT: '1' }), { reasonCode: 'local_configuration_invalid' });
+  const fake = await fakeConnector();
+  const token = await isolatedToken();
+  const principal = { corpId: 'test-corp', userId: 'test-user' };
+  const connection = await createRemoteConnection({ ...settingsFor(fake), firstOAuth: true, seatIdentity: principal,
+    endpoint: { host: '127.0.0.1', port: fake.port, tokenFile: token.file } }, DEFAULT_LIMITS);
+  const input = { operationId: 'identity.getSelf', args: {} };
+  try {
+    const connected = fake.state.status;
+    fake.state.status = { status: { state: 'unlinked', reasonCode: 'not_connected' }, identity: null };
+    for (const operation of [input, { operationId: 'dws.jobs', args: { action: 'list' } }, { operationId: 'dws.catalog', args: {} }]) {
+      assert.equal((await connection.backend.invoke(operation)).status, 'auth_required');
+    }
+    fake.state.status = { ...connected, identity: { ...principal, userId: 'other' } };
+    assert.equal((await connection.backend.invoke(input)).reasonCode, 'identity_mismatch');
+    assert.equal(fake.requests.filter(request => request.path === '/v1/invoke').length, 0);
+    fake.state.status = connected;
+    assert.equal((await connection.backend.invoke(input)).status, 'ok');
+    assert.equal(fake.requests.at(-1).body.expectedProfile, 'test-corp:test-user');
+    fake.state.status = { status: { state: 'unlinked', reasonCode: 'not_connected' }, identity: null };
+    assert.equal((await connection.backend.invoke(input)).status, 'auth_required');
+    assert.equal(fake.requests.filter(request => request.path === '/v1/invoke').length, 1);
+  } finally {
+    await connection.backend.dispose();
+    await fake.close();
+    await rm(token.root, { recursive: true, force: true });
+  }
+});
 test('seat pairs before data consent and IM calls require the currently authorized sender', async () => {
   const fake = await fakeConnector();
   const token = await isolatedToken();

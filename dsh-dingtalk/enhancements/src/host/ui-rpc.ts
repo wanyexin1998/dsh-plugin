@@ -5,8 +5,8 @@ import { browserContext } from './oauth.js';
 import type { BrowserContext } from './oauth.js';
 import type { ManagedConnection } from './managed-connection.js';
 
-interface BrowserSession { peer: string; context: BrowserContext; expires: number; confirmation?: { token: string; revision: number; expires: number } }
-interface Peer { id: string; principal: { kind: string } }
+interface BrowserSession { peer: string; grant?: AbortSignal; context: BrowserContext; expires: number; confirmation?: { token: string; revision: number; expires: number } }
+interface Peer { id: string; signal?: AbortSignal; principal: { kind: string } }
 interface RpcResult { ok: boolean; value?: unknown; error?: { code: string; message: string; details: object } }
 export interface HostConnection {
   browserPeer: Peer;
@@ -19,34 +19,54 @@ function request(value: unknown, keys: string[]): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 export interface RelayControl { status(): unknown; connect(url?: string): Promise<unknown>; configure?(data: { clientId: string; clientSecret: string }): Promise<unknown>; stopHosting?(): Promise<unknown>; disconnect(): Promise<void> }
-export function createUIRpc(connection: HostConnection, managed: ManagedConnection, service: DingtalkConnectionService, relay: () => RelayControl | undefined = () => undefined) {
+type AuthorizeBrowser = (peer: Peer) => AbortSignal | undefined;
+
+/** Managed profiles use the admitted login Peer, distinct from the fallback browser Peer. */
+export function browserAuthority(scope: { get(name: string): unknown }, connection: HostConnection, employee: boolean): AuthorizeBrowser {
+  const local = new AbortController().signal;
+  return peer => {
+    const access = scope.get('cellgentAccess') as { browser(peer: Peer): { signal: AbortSignal } | undefined } | undefined;
+    if (employee || access) return access?.browser(peer)?.signal;
+    const tokens = scope.get('tokenBrowserLogins') as { has(peer: Peer): boolean } | undefined;
+    if (tokens) return tokens.has(peer) ? peer.signal : undefined;
+    return peer.id === connection.browserPeer.id ? peer.signal ?? local : undefined;
+  };
+}
+
+export function createUIRpc(connection: HostConnection, managed: ManagedConnection, service: DingtalkConnectionService,
+  relay: () => RelayControl | undefined = () => undefined, authorize?: AuthorizeBrowser) {
   const sessions = new Map<string, BrowserSession>();
   const handle = async (endpoint: string, input: unknown, signal: AbortSignal, peer: Peer): Promise<RpcResult> => {
     try {
       // Even an API owner Peer is not the browser carrier. No identity in JSON can widen this.
-      if (peer.id !== connection.browserPeer.id || peer.principal.kind !== 'owner' || signal.aborted) throw new ConnectionServiceError('invalid_request');
+      if (peer.principal.kind !== 'owner' || signal.aborted || peer.signal?.aborted) throw new ConnectionServiceError('invalid_request');
+      const grant = authorize?.(peer);
+      if (authorize ? !grant || grant.aborted : peer.id !== connection.browserPeer.id) throw new ConnectionServiceError('invalid_request');
+      if (grant) signal = AbortSignal.any([signal, grant, ...(peer.signal ? [peer.signal] : [])]);
+      const authorized = () => !signal.aborted && (!authorize || authorize(peer) === grant);
       const method = endpoint;
       if (method === 'bootstrap') {
         const data = request(input, ['browserId', 'context']);
         // The backend owns origin policy: local keeps loopback/desktop rules, connector mode uses
         // its exact trusted HTTPS origins. Never widen the local validator.
         const context = managed.context ? managed.context(data.context) : browserContext(data.context);
-        for (const [id, session] of sessions) if (session.expires < Date.now()) sessions.delete(id);
+        for (const [id, session] of sessions) if (session.grant?.aborted || session.expires < Date.now()) sessions.delete(id);
         let id = typeof data.browserId === 'string' ? data.browserId : '';
         const current = sessions.get(id);
-        if (!current || current.peer !== peer.id || current.context.origin !== context.origin) {
+        if (!current || current.grant !== grant || current.peer !== peer.id || current.context.origin !== context.origin) {
           if (sessions.size >= 64) throw new ConnectionServiceError('queue_full');
           id = token();
         }
-        sessions.set(id, { peer: peer.id, context, expires: Date.now() + 8 * 3600000 });
+        sessions.set(id, { peer: peer.id, ...(grant && { grant }), context, expires: Date.now() + 8 * 3600000 });
         const callbackOrigin = managed.callbackOriginReady ? await managed.callbackOriginReady() : managed.callbackOrigin;
+        if (!authorized()) throw new ConnectionServiceError('invalid_auth_state');
         return { ok: true, value: { browserId: id, callbackOrigin: callbackOrigin ?? null } };
       }
       const keys = method === 'relay-configure' ? ['browserId', 'clientId', 'clientSecret'] : method === 'relay-connect' ? ['browserId', 'url'] : method === 'begin' ? ['browserId', 'context'] : method === 'transaction' || method === 'cancel' ? ['browserId', 'transactionId'] : method === 'disconnect-confirm' ? ['browserId', 'confirmation'] : ['browserId'];
       const data = request(input, keys);
       const id = typeof data.browserId === 'string' ? data.browserId : '';
       const browser = sessions.get(id);
-      if (!browser || browser.peer !== peer.id || browser.expires < Date.now()) throw new ConnectionServiceError('invalid_auth_state');
+      if (!browser || browser.grant !== grant || browser.peer !== peer.id || browser.expires < Date.now()) throw new ConnectionServiceError('invalid_auth_state');
       return await managed.ui(id, browser.context, async () => {
         let value: unknown;
         switch (method) {
@@ -88,6 +108,7 @@ export function createUIRpc(connection: HostConnection, managed: ManagedConnecti
           }
           default: throw new ConnectionServiceError('invalid_request');
         }
+        if (!authorized()) throw new ConnectionServiceError('invalid_auth_state');
         return { ok: true, value };
       });
     } catch (error) {
