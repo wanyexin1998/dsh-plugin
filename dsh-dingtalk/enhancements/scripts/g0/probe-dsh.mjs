@@ -22,11 +22,15 @@ for (const name of packages) {
   const pkg = JSON.parse(text);
   manifests.push({ name, version: pkg.version, manifestSha256: sha256(text) });
 }
-assert.equal(manifests[0].version, '0.2.1-rc.5', 'DSH target version drifted');
+assert.equal(manifests[0].version, '0.3.0-rc.1', 'DSH target version drifted');
 const { Context } = await load('@deepseek-ai/cordis');
+const { default: SessionData } = await load('@deepseek-ai/dsh-session-data-persisted');
+const { default: SessionProjectionRegistry } = await load('@deepseek-ai/dsh-session-projection');
+const NativeToolRegistry = await load('@deepseek-ai/dsh-tool-registry-native');
 const { default: SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt');
 const { default: ToolRuntime, defineTool } = await load('@deepseek-ai/dsh-tools');
-const { SlotCore } = await load('@deepseek-ai/dsh-client-ui-slots');
+const { loadSlotCore } = await import('./slot-core.mjs');
+const SlotCore = await loadSlotCore(requireSlots.resolve('@deepseek-ai/dsh-client-ui-slots/client'));
 const checks = [];
 const ctx = new Context();
 const test = await sandbox();
@@ -36,10 +40,13 @@ try {
   const cli = join(dirname(requireRuntime.resolve('@deepseek-ai/dsh/package.json')), 'lib/bin.js');
   const version = await run(process.execPath, [cli, '--version'], { env: test.env, cwd: test.root });
   assert.equal(version.code, 0);
-  assert.ok(version.stdout.includes('0.2.1-rc.5'));
+  assert.ok(version.stdout.includes('0.3.0-rc.1'));
   checks.push('published DSH CLI boots --version with isolated DSH_HOME');
-  await ctx.plugin(SystemPrompt);
+  await ctx.plugin(SessionData);
+  await ctx.plugin(SessionProjectionRegistry);
+  await ctx.plugin(SystemPrompt, {});
   await ctx.plugin(ToolRuntime);
+  await ctx.plugin(NativeToolRegistry);
   const tool = defineTool({
     name: 'dingtalk_g0_probe', description: 'G0 test-only auth-required projection',
     parameters: { operationId: { type: 'string', required: true } },
@@ -47,12 +54,16 @@ try {
     execute: async () => JSON.stringify({ status: 'auth_required', reasonCode: 'test_only' }),
   });
   const owner = await ctx.plugin({ name: 'dingtalk-g0-probe-owner', inject: ['tools'], apply(scope) { scope.tools.register(tool); } });
-  assert.ok(ctx.tools.schemas().some(schema => schema.name === tool.name));
-  const result = await ctx.tools.execute({ signal: new AbortController().signal, callId: 'g0-probe', name: tool.name, arguments: { operationId: 'identity.getSelf' } });
+  assert.ok(ctx.tools.getAll().some(schema => schema.name === tool.name));
+  const batch = await ctx.tools.execute({ signal: new AbortController().signal, calls: [
+    { type: 'tool-call', id: 'g0-probe', name: tool.name, arguments: JSON.stringify({ operationId: 'identity.getSelf' }) },
+  ] });
+  assert.equal(batch.results.length, 1);
+  const {result} = batch.results[0];
   assert.equal(JSON.parse(result.content[0].text).status, 'auth_required');
   checks.push('real ToolRuntime registers and executes a synthetic auth_required tool');
   await owner.dispose();
-  assert.ok(!ctx.tools.schemas().some(schema => schema.name === tool.name));
+  assert.ok(!ctx.tools.getAll().some(schema => schema.name === tool.name));
   checks.push('disposing the Cordis owner unregisters the tool');
 
   // Exercise the real SlotCore API. Owners are declared here for an isolated

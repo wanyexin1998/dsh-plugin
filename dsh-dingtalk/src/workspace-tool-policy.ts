@@ -103,6 +103,23 @@ export class WorkspaceToolPolicy {
     this.active.clear()
   }
 
+  /** A matching directory alone does not establish ownership of an existing Session. */
+  ownsHistory(id: string, directory: string): boolean {
+    const authorized = this.options.authority()
+    const owner = this.options.owners.get(id)
+    return (
+      !!authorized &&
+      !authorized.signal.aborted &&
+      !!owner &&
+      this.ownsSchedule(id, owner.scopeKey, directory, authorized)
+    )
+  }
+
+  /** An ordinary automation must never target a known channel, even while its employee is disconnected. */
+  tracksSession(id: string): boolean {
+    return this.options.owners.get(id) !== undefined
+  }
+
   ownsSchedule(id: string, scopeKey: string, directory: string, authority: WorkspaceAuthority): boolean {
     const owner = this.options.owners.get(id)
     return (

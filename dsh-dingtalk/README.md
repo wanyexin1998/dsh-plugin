@@ -6,6 +6,8 @@
 
 # DSH DingTalk
 
+Cellgent 0.3.0-rc.1 uses RC1's native tool registry, a seat-scoped Connector, and a Host Schedule provider for employee reminders. The provider is a Cellgent extension. Official DSH alone does not enable private delivery. See [installation and recovery](docs/WORKSPACE-TOOL-POLICY.md#员工定时任务) and [restricted template reads](docs/DWS-CAPABILITIES.md#企业模板只读接口).
+
 > 第三阶段：共享机器人按企业和用户分发到本人 DSH，网页登录配对后自动接管接收设备，无需 `/bind`。真实网页登录及私聊身份查询已通过；多人、群聊和双设备真实验收暂缓。部署方式与验收边界见 [共享机器人说明](docs/PHASE3.md)。下方官方 Stream 直连安装流程仍用于独立模式。
 
 > 已配对的个人机器人可继承已核实的宿主工作区工具。企业机器人可按席位启用只读问数，并由管理员为指定员工和工作区根目录显式启用本地文件生成。私聊和群聊沿用发送人的配对，群内结果发回原群。DWS 独立验证 OAuth。详见 [工具权限与配置](docs/WORKSPACE-TOOL-POLICY.md)。

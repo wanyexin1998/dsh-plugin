@@ -18,6 +18,8 @@ export interface ProxyConfig {
   noProxy?: string
 }
 export interface ConnectorConfig {
+  /** Stable operator-selected site. Required for binding verification. */
+  siteId?: string
   stateDirectory: string
   dwsBinary: string
   dwsLock?: string
@@ -108,6 +110,9 @@ function parseOAuthEnv(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
   }
 }
 export function parseConnectorConfig(env: NodeJS.ProcessEnv = process.env): ConnectorConfig {
+  const siteId = env.DSH_CONNECTOR_SITE_ID
+  if (siteId !== undefined && !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(siteId))
+    throw new Error('invalid DSH_CONNECTOR_SITE_ID')
   const stateRaw =
     env.DSH_CONNECTOR_STATE_DIR ||
     (process.platform === 'win32'
@@ -176,6 +181,7 @@ export function parseConnectorConfig(env: NodeJS.ProcessEnv = process.env): Conn
     throw new Error('DSH_CONNECTOR_TEST_COMMIT_GATE must be absolute')
   return {
     stateDirectory: stateRaw.replaceAll('\\', '/'),
+    ...(siteId ? { siteId } : {}),
     dwsBinary: dwsBinary.replaceAll('\\', '/'),
     ...(lock ? { dwsLock: lock.replaceAll('\\', '/') } : {}),
     ...(testBinaryRaw ? { testDwsBinary: testBinaryRaw.replaceAll('\\', '/') } : {}),

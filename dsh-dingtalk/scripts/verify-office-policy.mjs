@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { executeNativeTool, installNativeTools } from './rc1-tools.mjs'
 import { ImTools } from '../lib/im-tools.js'
 import { WorkspaceToolPolicy } from '../lib/workspace-tool-policy.js'
 import { EmployeeWorkspace, installEmployeeWorkspace } from '../lib/employee-workspace.js'
@@ -15,12 +16,13 @@ assert.ok(tree && source, 'Set DSH_TEST_TREE and DSH_PRIMARY_RUNTIME to the buil
 const load = (relative) => import(pathToFileURL(join(tree, relative, 'lib/index.js')).href)
 const { Context } = await load('vendor/cordis')
 const { createScope } = await load('packages/core/scope')
-const systemPrompt = await load('packages/core/system-prompt')
-const toolsPlugin = await load('packages/core/tools')
+const loadToolDependency = (name) => {
+  const module = name.slice('@deepseek-ai/dsh-'.length)
+  return load(`packages/${module.startsWith('session-') ? 'session' : 'core'}/${module}`)
+}
 const skills = await load('packages/skill/skill')
 const office = await load('packages/skill/skill-office')
 const dependencies = await load('packages/skill/tool-workspace-dependencies')
-const directory = await load('packages/session/tool-working-directory')
 const root = new Context()
 const temp = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-office-policy-')))
 const cwd = join(temp, 'employee')
@@ -44,26 +46,15 @@ const policy = new WorkspaceToolPolicy({
   owners: new Map(),
 })
 try {
-  await root.plugin(systemPrompt.default ?? systemPrompt)
-  await root.plugin(toolsPlugin.default ?? toolsPlugin)
+  await installNativeTools(root, loadToolDependency)
   await root.plugin(skills.default ?? skills)
   const assetRoot = join(dirname(source), 'office-skills')
-  await root.plugin(
-    office.default ?? office,
-    existsSync(assetRoot)
-      ? {
-          assetRoot,
-          node: join(source, 'dependencies/node/bin', process.platform === 'win32' ? 'node.exe' : 'node'),
-          cli: join(dirname(source), 'kit/cli.js'),
-        }
-      : {},
-  )
+  await root.plugin(office.default ?? office, existsSync(assetRoot) ? { assetRoot } : {})
   await root.plugin(dependencies.default ?? dependencies, { source })
   root.provide('workingDirectory', {
     get: (session) => session.header.cwd,
     ensure: (agent) => agent.session.header.cwd,
   })
-  await root.plugin(directory.default ?? directory)
   let agents
   let allowRecipient = true
   const channel = new EmployeeChannelTools(owned, 'https://cellgent.test', () => allowRecipient)
@@ -116,14 +107,14 @@ try {
     },
   })
   const { web, im, unbound, foreign, imTools } = agents
-  assert.ok((await root.skills.list()).some(({ name }) => name === 'office-xlsx'))
+  assert.ok((await root.skills.list()).some(({ name }) => name === 'office'))
   const tool = 'load_workspace_dependencies'
-  const appears = (agent, name) => root.tools.schemas(agent).some((schema) => schema.name === name)
+  const appears = (agent, name) => root.tools.getAll(agent).some((schema) => schema.name === name)
   assert.ok(appears(web, 'present'))
   assert.ok(appears(im, 'present'))
   assert.ok(!appears(unbound, tool))
   const execute = (agent, name, args = {}) =>
-    root.tools.execute({
+    executeNativeTool(root.tools, {
       name,
       agent,
       callId: agent.id + '-' + name,
@@ -137,7 +128,8 @@ try {
       (await execute(agent, 'present', { files: [{ path: join(outside, 'shared.txt') }] })).error.message,
       /employee_workspace_access_denied/,
     )
-    assert.equal((await execute(agent, 'working_directory')).value.cwd, cwd)
+    if (agent === im) assert.equal((await execute(agent, 'working_directory')).value.cwd, cwd)
+    else assert.equal(appears(agent, 'working_directory'), false)
   }
   assert.match((await execute(foreign, tool)).error.message, /employee_workspace_access_denied/)
   assert.equal((await execute(unbound, tool)).isError, true)

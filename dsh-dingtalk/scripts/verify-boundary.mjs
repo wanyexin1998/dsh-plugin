@@ -2,21 +2,23 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
+import { executeNativeTool, installNativeTools } from './rc1-tools.mjs'
+import { registerChannelTool } from '../lib/host-tool-view.js'
+import { EmployeeWorkspace, installEmployeeWorkspace } from '../lib/employee-workspace.js'
+import { EmployeeChannelTools } from '../lib/employee-channel-tools.js'
 import { ImTools } from '../lib/im-tools.js'
 import { WorkspaceToolPolicy } from '../lib/workspace-tool-policy.js'
 const req = createRequire(resolve(process.env.DSH_TEST_RUNTIME, 'package.json'))
 const load = async (name) => import(pathToFileURL(req.resolve(name)).href)
-const { SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt')
-const { ToolRuntime, TOOL_RUNTIME_SCHEDULER } = await load('@deepseek-ai/dsh-tools')
+const { Context } = await load('@deepseek-ai/cordis')
+const { ToolExecutionPipeline } = await load('@deepseek-ai/dsh-tools/pipeline')
 const { createScope } = await load('@deepseek-ai/dsh-scope')
 const root = new Context()
 try {
-  await root.plugin(SystemPrompt, {})
-  await root.plugin(ToolRuntime, { mode: 'native' })
+  await installNativeTools(root, load)
   const executed = []
   const imCalls = []
   const definition = (name) => ({
@@ -41,7 +43,7 @@ try {
       agent.ctx = scope.ctx
       agent.ctx.tools.register(definition('bash'))
       agent.ctx.tools.register(definition('unknown'))
-      agent.ctx.tools.register(definition('ask_user_question'))
+      registerChannelTool(agent.ctx, agent, definition('ask_user_question'))
       const im = new ImTools(() => ({
         createTool: (identity) => ({
           ...definition('dingtalk_call'),
@@ -53,7 +55,7 @@ try {
       }))
       im.install(agent.ctx, agent)
       im.bind(agent.ctx, { senderCorpId: 'synthetic-corp', senderStaffId: 'synthetic-owner' }, agent)
-      // Exercise a scope that really inherits this Agent's registrations. Native
+      // Exercise a child scope linked directly to this Agent. Native
       // DSH subagents instead join the parent's preset generation, so this does
       // not claim they inherit the channel boundary or enable their creation.
       const child = { id: 'synthetic-linked-child' }
@@ -67,7 +69,7 @@ try {
   const tools = root.get('tools')
   let callId = 0
   const execute = (name, target = agent) =>
-    tools.execute({
+    executeNativeTool(tools, {
       name,
       callId: `probe-${++callId}`,
       arguments: {},
@@ -102,7 +104,7 @@ try {
   assert.equal((await execute('ask_user_question')).isError, false)
   assert.deepEqual(executed, ['ask_user_question'])
   const shadow = tools.get('dingtalk_call', agent)
-  assert.equal(tools.get('dingtalk_call', child), shadow, 'the linked child really inherits the same shadow')
+  assert.equal(tools.get('dingtalk_call', child), undefined, 'the linked child cannot inherit the private shadow')
   const childResult = await execute('dingtalk_call', child)
   assert.equal(childResult.isError, true)
   assert.match(JSON.stringify(childResult), /im_agent_mismatch/)
@@ -137,8 +139,7 @@ const workspaceRoot = new Context()
 const temporary = mkdtempSync(join(tmpdir(), 'dsh-personal-policy-probe-'))
 const cwd = realpathSync(temporary)
 try {
-  await workspaceRoot.plugin(SystemPrompt, {})
-  await workspaceRoot.plugin(ToolRuntime, { mode: 'native' })
+  await installNativeTools(workspaceRoot, load)
   const bodies = []
   const approvals = []
   let answer = async () => 'allowed-once'
@@ -254,7 +255,7 @@ try {
     arguments: {},
     signal,
   })
-  const execute = (name, agent, signal) => tools.execute(input(name, agent, signal))
+  const execute = (name, agent, signal) => executeNativeTool(tools, input(name, agent, signal))
   const primary = createOwner('personal-owner')
   assert.equal(policy.allowed(primary.agent), false)
   const unpublished = await execute('read', primary.agent)
@@ -275,7 +276,8 @@ try {
   }
   const restricted = await execute('read_image', primary.agent)
   assert.equal(restricted.isError, true)
-  assert.match(JSON.stringify(restricted), /unknown tool/)
+  assert.equal(tools.get('read_image', primary.agent), undefined)
+  assert.match(JSON.stringify(restricted), /im_tool_identity_changed/)
   for (const name of ['send_file', 'send_image']) {
     const result = await execute(name, primary.agent)
     assert.equal(result.isError, true)
@@ -326,15 +328,12 @@ try {
   queued.commit.commit()
   // The same staged interface is used by DSH's scheduler. Always prepare through
   // the real host gate first; direct dispatch alone would bypass the guard test.
-  const scheduler = tools[TOOL_RUNTIME_SCHEDULER]
+  const scheduler = new ToolExecutionPipeline(workspaceRoot, { get: (name, agent) => tools.get(name, agent) })
   const prepared = await scheduler.prepare(input('bash', queued.agent))
   assert.equal(prepared.kind, 'dispatch')
   queued.lease.abort()
   const dispatched = await scheduler.dispatch(prepared.exec)
-  const delayed =
-    dispatched.kind === 'post-result'
-      ? await scheduler.finalize(prepared.exec, dispatched.result)
-      : scheduler.finish(prepared.exec, dispatched.result)
+  const delayed = await scheduler.complete(prepared.exec, dispatched)
   assert.equal(delayed.isError, true)
   assert.match(JSON.stringify(delayed), /im_channel_authorization_changed/)
   assert.deepEqual(bodies, ['read', 'write'], 'revocation after scheduling prevents the tool body')
@@ -360,4 +359,104 @@ try {
 } finally {
   await workspaceRoot.fiber.dispose()
   rmSync(temporary, { recursive: true, force: true })
+}
+
+// RC1 removed the generic working_directory tool. The private tool remains channel-owned.
+const enterpriseRoot = new Context()
+const directory = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-employee-policy-probe-')))
+const employee = join(directory, 'employee')
+const other = join(directory, 'other')
+mkdirSync(employee)
+mkdirSync(other)
+const owned = new EmployeeWorkspace([employee])
+const identity = { corpId: 'fixture-corp', userId: 'fixture-employee' }
+const lease = new AbortController()
+const authority = { identity, bindingId: 'device-one', profile: directory, signal: lease.signal }
+const message = {
+  senderCorpId: identity.corpId,
+  senderStaffId: identity.userId,
+  conversationType: 'direct',
+  conversationId: 'dm',
+}
+const enterprisePolicy = new WorkspaceToolPolicy({
+  employeeWorkspace: owned,
+  authority: () => authority,
+  selectedWorkspace: () => employee,
+  owners: new Map(),
+  bindings: new Map([['dm', 'employee']]),
+})
+try {
+  await installNativeTools(enterpriseRoot, load)
+  const query = 'mcp__wren__list_semantic_models'
+  let allowed = false,
+    called = 0
+  const fixture = await enterpriseRoot.plugin({
+    inject: ['tools'],
+    apply(ctx) {
+      ctx.provide('workingDirectory', { get: (session) => session.header.cwd })
+      ctx.provide('dingtalkRelay', {
+        status: () => ({ mode: 'enterprise' }),
+        enterpriseQueries: () => (name) => (allowed && name === query && !lease.signal.aborted ? authority : undefined),
+      })
+      const defined = (name) => ({
+        name,
+        description: 'Offline fixture',
+        parameters: {},
+        output: { schema: {}, render: () => [] },
+        execute: async () => {
+          called++
+          return { ok: true }
+        },
+      })
+      ctx.tools.register(defined(query))
+      installEmployeeWorkspace(ctx, owned)
+      const channel = new EmployeeChannelTools(owned, 'https://cellgent.test', () => true)
+      const tools = new ImTools(
+        () => ({ createTool: () => defined('dingtalk_call') }),
+        enterprisePolicy,
+        () => true,
+        channel,
+      )
+      const agent = { id: 'employee', session: { id: 'employee', header: { cwd: employee } } }
+      agent.ctx = createScope(ctx, agent).ctx
+      ctx.provide('enterpriseProbe', { agent, tools, channel })
+    },
+  })
+  const { agent, tools, channel } = fixture.ctx.get('enterpriseProbe')
+  tools.install(agent.ctx, agent)
+  enterprisePolicy.capture(message, 'dm', employee).setup(agent.ctx, agent, false).commit()
+  tools.bind(agent.ctx, message, agent, () => channel.bind(agent, message))
+  const run = (name, args = {}) =>
+    executeNativeTool(enterpriseRoot.tools, {
+      name,
+      arguments: args,
+      agent,
+      callId: 'employee-' + name,
+      signal: new AbortController().signal,
+    })
+  assert.equal(enterpriseRoot.tools.get('working_directory'), undefined)
+  const current = await run('working_directory')
+  assert.equal(current.isError, false, JSON.stringify(current))
+  assert.equal(current.value.cwd, employee)
+  assert.equal((await run('working_directory', { cd: other })).isError, true)
+  assert.equal(enterpriseRoot.tools.get(query, agent), undefined)
+  assert.equal((await run(query)).isError, true)
+  assert.equal(called, 0)
+  allowed = true
+  tools.bind(agent.ctx, message, agent)
+  const permitted = await run(query)
+  assert.equal(permitted.isError, false, JSON.stringify(permitted))
+  assert.equal(called, 1)
+  tools.turn(agent, () => undefined)
+  for (const name of ['working_directory', 'dingtalk_call', query]) assert.equal((await run(name)).isError, true)
+  lease.abort()
+  assert.equal((await run(query)).isError, true)
+  assert.equal(called, 1)
+  console.log(
+    'PASS: native registry keeps the employee directory private, denies MCP by default and removes live-reply tools for scheduled turns.',
+  )
+} finally {
+  enterprisePolicy.close()
+  await enterpriseRoot.fiber.dispose()
+  rmSync(directory, { recursive: true, force: true })
 }

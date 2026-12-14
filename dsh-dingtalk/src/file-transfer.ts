@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { registerChannelTool } from './host-tool-view.js'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readlink, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -137,13 +138,13 @@ export class FileTransfer {
       return
     }
     if (this.installed.has(ctx)) return
-    const file = ctx.tools.register(this.definition('file', agent))
+    const file = registerChannelTool(ctx, agent, this.definition('file', agent))
     if (!this.opts.attachment) {
       this.installed.set(ctx, file)
       return
     }
     try {
-      const image = ctx.tools.register(this.definition('image', agent))
+      const image = registerChannelTool(ctx, agent, this.definition('image', agent))
       this.installed.set(ctx, () => {
         image()
         file()

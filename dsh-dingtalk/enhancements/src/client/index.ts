@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { parseConfig } from '../shared/config.js';
 import type { AuthorizationContext } from '../shared/models.js';
 import { IT_REQUEST, messageFor } from '../shared/messages.js';
-import { ConnectionStore } from './store.js';
+import { ConnectionStore, connectionPage } from './store.js';
 import type { ClientConnection } from './store.js';
 import { localize, translate } from './i18n.js';
 import type { LocaleFace } from './i18n.js';
@@ -120,7 +120,7 @@ function AuthorizationFeedback({ store, language, sessionId = 'current', callId,
     errorReason: prompt.reason === 'scope_authorization_required' ? prompt.reason : undefined,
     context: { sessionRef: sessionId, callRef: callId } });
 }
-export function ToolView({ store, language = 'zh', ...props }: ToolProps & { store: ConnectionStore; language?: string }): ReactNode {
+export function ToolView({ language = 'zh', ...props }: ToolProps & { language?: string }): ReactNode {
   const text = props.block?.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || '';
   let result: { status?: string; reasonCode?: import('../shared/models.js').ReasonCode } = {};
   try { result = JSON.parse(text); } catch {}
@@ -155,11 +155,14 @@ export function AuthorizationTail({ store, language = 'zh', ...props }: Authoriz
 }
 export function apply(ctx: Context & { slots: SettingsSlots; connection: ClientConnection; locale: LocaleFace }, config: unknown): void {
   parseConfig(config);
+  const tool = () => { ctx.effect(() => ctx.slots.register({ name: 'tool.call.toolview', key: 'dingtalk_call' }, (props: ToolProps) => h(LocalizedView, { locale: ctx.locale, render: language => h(ToolView, { ...props, language }) }))); };
+  if (ctx.slots.inject) ctx.slots.inject('tool.call.toolview', tool);
+  else tool();
+  if (!connectionPage().canConnect) return;
   const store = new ConnectionStore(ctx.connection);
   ctx.effect(() => () => store.dispose());
   const settings = () => { ctx.effect(() => ctx.slots.register({ name: 'settings.section', id: 'dsh-dingtalk', order: 60, label: () => translate('钉钉连接', ctx.locale.getSnapshot().active) }, () => h(LocalizedView, { locale: ctx.locale, render: language => h(ConnectionSection, { store, language }) }))); };
-  const tool = () => { ctx.effect(() => ctx.slots.register({ name: 'tool.call.toolview', key: 'dingtalk_call' }, (props: ToolProps) => h(LocalizedView, { locale: ctx.locale, render: language => h(ToolView, { ...props, store, language }) }))); };
   const tail = () => { ctx.effect(() => ctx.slots.register({ name: 'conversation.chat.turnTail', id: 'dsh-dingtalk-authorization', order: 90 }, (props: AuthorizationTailProps) => h(LocalizedView, { locale: ctx.locale, render: language => h(AuthorizationTail, { ...props, store, language }) }))); };
-  if (ctx.slots.inject) { ctx.slots.inject('settings.section', settings); ctx.slots.inject('tool.call.toolview', tool); ctx.slots.inject('conversation.chat.turnTail', tail); }
-  else { settings(); tool(); tail(); }
+  if (ctx.slots.inject) { ctx.slots.inject('settings.section', settings); ctx.slots.inject('conversation.chat.turnTail', tail); }
+  else { settings(); tail(); }
 }

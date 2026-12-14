@@ -16,7 +16,7 @@ function text(value: unknown, max: number): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f]/.test(value)) return invalid();
   return value;
 }
-function date(value: unknown): string {
+export function date(value: unknown): string {
   const result = text(value, 40);
   const match = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(result);
   if (!match || !Number.isFinite(Date.parse(result))) return invalid();

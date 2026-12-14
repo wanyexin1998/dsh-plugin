@@ -5,6 +5,43 @@ import path from 'node:path'
 import test from 'node:test'
 import { WorkspaceLinker } from '../lib/workspace.js'
 
+test('读取 RC1 快照的 header，仅迁入路由拥有的普通历史会话', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-dingtalk-snapshot-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const cwd = await realpath(root)
+  const sessions = []
+  const ws = {
+    path: cwd,
+    sessionIds: sessions,
+    attachSession: async (id) => {
+      sessions.push(id)
+    },
+  }
+  const row = (id, extra = {}) => ({ header: { id, cwd, isSeeded: false, ...extra }, revision: 'abc', eventCount: 1 })
+  const records = [
+    row('ordinary'),
+    row('foreign'),
+    row('subagent', { origin: 'subagent' }),
+    row('side', { origin: 'side' }),
+    row('rewind', { origin: 'rewind' }),
+    row('fork', { isSeeded: true }),
+    row('historical-fork', { parentSession: 'ordinary' }),
+    { ...row('legacy'), formatStatus: 'migration-required' },
+    { ...row('bad-marker'), formatStatus: 'other' },
+    { ...row('wrong-dir', { cwd: path.join(cwd, 'missing') }), cwd },
+    { id: 'conflict', cwd, header: null },
+    row('last'),
+  ]
+  const linker = new WorkspaceLinker({
+    cwd,
+    resolveRegistry: () => ({ resolveByPath: async () => ws }),
+    resolvePersistence: () => ({ list: async () => records }),
+    ownsHistory: (id) => id !== 'foreign',
+    log() {},
+  })
+  await linker.start()
+  assert.deepEqual(sessions, ['ordinary', 'last'])
+})
 test('/cd 的会话应挂接目标 cwd 的工作区，而不是默认工作区', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-workspace-switch-'))
   const cwd = await realpath(root)

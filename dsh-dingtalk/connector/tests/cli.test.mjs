@@ -22,7 +22,7 @@ test('built CLI entry has exactly one shebang and runs version', { skip }, () =>
   )
   const version = spawnSync(node, [entry, 'version'], { encoding: 'utf8' })
   assert.equal(version.status, 0, version.stderr)
-  assert.match(version.stdout, /^dsh-dingtalk-connector 0\.1\.0 \(protocol 1\)$/m)
+  assert.match(version.stdout, /^dsh-dingtalk-connector 0\.2\.0 \(protocol 1\)$/m)
 })
 test(
   'built CLI serve starts and health succeeds with the loopback test transport',

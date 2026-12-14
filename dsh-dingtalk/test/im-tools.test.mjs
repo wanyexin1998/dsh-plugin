@@ -42,6 +42,103 @@ function fixture(relay, workspace, inherited, attachment) {
   return { ctx, agent, im, guards, definitions, wrappers }
 }
 
+test('RC1 native registry rejects PTC, a replacement, a delegated host, and stale scopes at dispatch', async () => {
+  const inherited = new Map(
+    ['bash', 'read', 'spawn_agent', 'my_alias'].map((name) => [name, { name, execute: async () => name }]),
+  )
+  const own = new Map()
+  let mask,
+    guard,
+    wrap,
+    allowed = true
+  const current = () => new Map([...Array.from(inherited).filter(([name]) => !mask || mask.has(name)), ...own])
+  const ctx = {
+    tools: {
+      getAll: (subject) => {
+        assert.equal(subject, agent)
+        return Array.from(current().values())
+      },
+      get: (name, subject) => {
+        assert.equal(subject, agent)
+        return current().get(name)
+      },
+      restrict({ allow }) {
+        assert.equal(mask, undefined)
+        mask = new Set(allow)
+        return () => {
+          mask = undefined
+        }
+      },
+      register(tool) {
+        own.set(tool.name, tool)
+        return () => own.delete(tool.name)
+      },
+      guard(fn) {
+        guard = fn
+        return () => {
+          guard = undefined
+        }
+      },
+    },
+    on(event, fn) {
+      assert.equal(event, 'tools/execute')
+      wrap = fn
+      return () => {
+        wrap = undefined
+      }
+    },
+  }
+  const agent = { id: 'regular', ctx }
+  const im = new ImTools(() => ({ createTool: () => ({ name: 'dingtalk_call', execute: async () => ({}) }) }), {
+    allowed: () => allowed,
+  })
+  const input = { conversationType: 'direct', conversationId: 'dm', senderCorpId: 'corp', senderStaffId: 'staff' }
+  inherited.set('run_code', { name: 'run_code' })
+  assert.throws(() => im.install(ctx, agent), /im_native_registry_required/)
+  assert.equal(own.size, 0)
+  inherited.delete('run_code')
+  im.bind(ctx, input, agent)
+  assert.deepEqual(Array.from(current().keys()), ['bash', 'read', 'dingtalk_call'])
+  const call = (name, extra = {}) => ({
+    agent,
+    name,
+    callId: 'call',
+    rootCallId: 'call',
+    signal: new AbortController().signal,
+    definition: current().get(name),
+    ...extra,
+  })
+  const read = call('read')
+  assert.equal(guard(read), undefined)
+  assert.equal(await wrap(read, async () => 42), 42)
+  await assert.rejects(
+    wrap(read, async () => assert.fail('must not reuse admission')),
+    /im_tool_admission_changed/,
+  )
+  for (const extra of [{ parent: {} }, { host: {} }, { rootCallId: 'nested' }])
+    assert.match(guard(call('read', extra)), /im_native_registry_required/)
+  assert.match(guard(call('my_alias')), /unreviewed/)
+  const stale = call('bash')
+  assert.equal(guard(stale), undefined)
+  allowed = false
+  await assert.rejects(
+    wrap(stale, async () => assert.fail()),
+    /im_channel_authorization_changed/,
+  )
+  allowed = true
+  const changed = call('read')
+  assert.equal(guard(changed), undefined)
+  inherited.set('read', { name: 'read', execute: async () => assert.fail() })
+  await assert.rejects(
+    wrap(changed, async () => assert.fail()),
+    /im_tool_identity_changed/,
+  )
+  assert.match(guard(call('read')), /im_tool_identity_changed/)
+  assert.throws(() => im.bind(ctx, input, agent), /im_tool_identity_changed/)
+  assert.equal(current().has('bash'), false)
+  assert.equal(current().has('read'), false)
+})
+
 test('DingTalk advertises only reviewed inherited tools available to the bound employee', () => {
   const owner = { corpId: 'corp', userId: 'employee' }
   const controller = new AbortController()

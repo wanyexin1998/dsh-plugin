@@ -131,7 +131,24 @@ async function main(): Promise<void> {
     const sub = args[1]
     let path: string
     let payload: Record<string, unknown>
-    if (sub === 'bind') {
+    if (sub === 'verify-binding') {
+      const keys = new Set(['--site', '--caller', '--corp', '--user', '--revision'])
+      for (let index = 2; index < args.length; index += 2) {
+        const next = args[index + 1]
+        if (!keys.delete(args[index]!) || !next || next.startsWith('--')) fail('invalid verify-binding options')
+      }
+      const callerId = option('caller'),
+        corpId = option('corp'),
+        userId = option('user'),
+        siteId = option('site')
+      const expectedRevision = option('revision')
+      if (!callerId || !corpId || !userId || !siteId)
+        fail(
+          'usage: admin verify-binding --site <site> --caller <id> --corp <corpId> --user <userId> [--revision <sha256>]',
+        )
+      path = CONNECTOR_ROUTES.adminVerifyBinding
+      payload = { callerId, corpId, userId, siteId, expectedRevision }
+    } else if (sub === 'bind') {
       const callerId = option('caller')
       const corpId = option('corp')
       const userId = option('user')
@@ -159,7 +176,7 @@ async function main(): Promise<void> {
     } else if (sub === 'callers') {
       path = CONNECTOR_ROUTES.adminCallers
       payload = {}
-    } else fail('usage: admin <bind|test-bind|unbind|revoke|callers>')
+    } else fail('usage: admin <bind|verify-binding|test-bind|unbind|revoke|callers>')
     const result = await admin(config, path, payload)
     console.log(JSON.stringify(result.body))
     process.exit(result.status === 200 ? 0 : 1)

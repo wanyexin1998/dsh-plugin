@@ -15,7 +15,16 @@ export interface Snapshot {
   preparing?: boolean; progress?: ComponentProgress | undefined; actionRevision?: number;
   transaction?: AuthStart | undefined; fallback?: string | undefined; error?: ReasonCode | undefined;
 }
-const key = 'dsh-dingtalk-ui-v1';
+/** Match the same document base as RC1's HTTP carrier. A view never shares the employee's authorization cache. */
+export function connectionPage(): { suffix: string; canConnect: boolean } {
+  const path = window.location?.pathname ?? '/';
+  const base = typeof document !== 'undefined' && document.baseURI ? new URL(document.baseURI) : undefined;
+  if (base && base.origin !== window.location.origin && base.protocol !== 'dsh-app:') return { suffix: '', canConnect: false };
+  const pathname = base?.pathname ?? path;
+  if (![path, pathname].some(value => value.startsWith('/_cellgent/'))) return { suffix: '', canConnect: true };
+  const run = /^\/_cellgent\/run\/[A-Za-z0-9._~-]+\//.exec(pathname)?.[0];
+  return run && path.startsWith(run) ? { suffix: ':' + run, canConnect: true } : { suffix: '', canConnect: false };
+}
 interface ProvisionalAuthorization { generation: number; transaction: AuthStart; cancellation?: Promise<unknown> | undefined }
 const readFailureReasons: readonly ReasonCode[] = ['service_unavailable', 'connection_unknown', 'backend_not_ready', 'execution_timeout', 'execution_cancelled', 'queue_full', 'queue_timeout', 'output_limit_exceeded', 'invalid_cli_output', 'cli_failed', 'token_refresh_pending', 'rate_limited'];
 function reason(error: unknown): ReasonCode {
@@ -35,6 +44,8 @@ export class ConnectionStore {
   private listeners = new Set<() => void>();
   private snapshot: Snapshot = { status: { state: 'unknown' }, checked: false, refreshing: false, pending: false };
   readonly prompts = new PromptRegistry(() => this.snapshot.actionRevision || 0);
+  private readonly page = connectionPage();
+  private readonly key = 'dsh-dingtalk-ui-v1' + this.page.suffix;
   private browserId = '';
   private callbackOrigin = '';
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,11 +71,12 @@ export class ConnectionStore {
     if (this.snapshot.transaction && event.origin === this.callbackOrigin && event.source === this.popup && event.data?.type === 'dsh-dingtalk:auth' && event.data?.transactionId === this.snapshot.transaction.transactionId) void this.poll();
   };
   constructor(private connection: ClientConnection) {
-    try { const cached = JSON.parse(sessionStorage.getItem(key) || '{}'); this.browserId = typeof cached.browserId === 'string' ? cached.browserId : ''; if (cached.transaction?.expiresAt && Date.parse(cached.transaction.expiresAt) > Date.now()) this.snapshot = { ...this.snapshot, transaction: cached.transaction, status: { state: 'authorizing', reasonCode: 'authorization_pending' } }; } catch {}
-    try { const cached = JSON.parse(sessionStorage.getItem(key) || '{}'); if (cached.preparing && !this.snapshot.transaction) { this.preparationContext = cached.context || {}; this.snapshot = { ...this.snapshot, preparing: true, pending: true }; } } catch {}
+    if (!this.page.canConnect) throw new Error('DingTalk connection unavailable on this page');
+    try { const cached = JSON.parse(sessionStorage.getItem(this.key) || '{}'); this.browserId = typeof cached.browserId === 'string' ? cached.browserId : ''; if (cached.transaction?.expiresAt && Date.parse(cached.transaction.expiresAt) > Date.now()) this.snapshot = { ...this.snapshot, transaction: cached.transaction, status: { state: 'authorizing', reasonCode: 'authorization_pending' } }; } catch {}
+    try { const cached = JSON.parse(sessionStorage.getItem(this.key) || '{}'); if (cached.preparing && !this.snapshot.transaction) { this.preparationContext = cached.context || {}; this.snapshot = { ...this.snapshot, preparing: true, pending: true }; } } catch {}
     window.addEventListener('message', this.message);
     window.addEventListener('focus', this.focus);
-    if (typeof BroadcastChannel !== 'undefined') { this.channel = new BroadcastChannel('dsh-dingtalk-invalidation'); this.channel.onmessage = () => { this.invalidateReads(); this.focus(); }; }
+    if (typeof BroadcastChannel !== 'undefined') { this.channel = new BroadcastChannel('dsh-dingtalk-invalidation' + this.page.suffix); this.channel.onmessage = () => { this.invalidateReads(); this.focus(); }; }
   }
   get = () => this.snapshot;
   subscribe = (listener: () => void) => {
@@ -75,7 +87,7 @@ export class ConnectionStore {
   };
   private current(generation: number) { return !this.closed && generation === this.generation; }
   private set(update: Partial<Snapshot>) { if (this.closed) return; this.snapshot = { ...this.snapshot, ...update }; for (const fn of this.listeners) fn(); }
-  private persist() { if (this.closed) return; try { sessionStorage.setItem(key, JSON.stringify({ browserId: this.browserId, transaction: this.snapshot.transaction, preparing: this.preparationContext !== undefined, context: this.preparationContext })); } catch {} }
+  private persist() { if (this.closed) return; try { sessionStorage.setItem(this.key, JSON.stringify({ browserId: this.browserId, transaction: this.snapshot.transaction, preparing: this.preparationContext !== undefined, context: this.preparationContext })); } catch {} }
   private bounded(signal = this.controller.signal, milliseconds = 15000) { return AbortSignal.any([this.controller.signal, signal, AbortSignal.timeout(milliseconds)]); }
   private invalidateReads() {
     clearTimeout(this.timer); this.timer = undefined;
@@ -86,6 +98,9 @@ export class ConnectionStore {
   }
   private async raw(method: string, payload: object, signal = this.controller.signal): Promise<unknown> {
     signal.throwIfAborted();
+    const current = connectionPage();
+    if (!current.canConnect || current.suffix !== this.page.suffix) throw new Error('DingTalk page changed');
+    // RC1 takes a logical channel here and resolves api/... relative to document.baseURI.
     const result = await withSignal(this.connection.rpc.call('/api', `dsh-dingtalk/${method}`, payload, signal), signal);
     signal.throwIfAborted();
     if (!result.ok) throw Object.assign(new Error('连接请求未完成'), { reasonCode: result.error?.code || 'service_unavailable' });

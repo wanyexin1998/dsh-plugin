@@ -35,6 +35,19 @@ IM 调用可以携带 Host 生成的 `expectedProfile`。Connector 仅在本 soc
 
 ## 管理面（独立 socket + admin token）
 
+### 只读核验现有绑定
+
+Connector 0.2.0 在管理面增加 `POST /admin/v1/bindings/verify`。服务端先从部署配置加载 `DSH_CONNECTOR_SITE_ID`。未配置时其余 v1 接口保持原行为，核验接口拒绝请求。站点标识使用 1 至 63 个小写字母、数字、点、下划线或短横线，首字符为字母或数字。
+
+```sh
+node /app/lib/main.mjs admin verify-binding --site "$SITE" --caller "$CALLER" --corp "$CORP" --user "$STAFF"
+node /app/lib/main.mjs admin verify-binding --site "$SITE" --caller "$CALLER" --corp "$CORP" --user "$STAFF" --revision "$REVISION"
+```
+
+请求为 `{ siteId, callerId, corpId, userId, expectedRevision? }`。返回的 `value` 仅含 `protocol`、`siteId`、`callerId`、`bound`、`identityMatch`、`duplicate`、`capability`、`revision`。退出码 0 表示成功获得观测结果。审批方还须校验协议 1、站点、调用方、有绑定、身份匹配、无重复和能力策略。缺失或身份不唯一时修订为 null，禁止用重新绑定来修复。替换前后重复核对相同 64 位小写十六进制修订。修订过期、持久映射与运行映射冲突、socket 被替换、站点有误和旧版缺少接口都应停止依赖流程。未启用 DWS 的席位由部署策略独立标明，不能从核验失败推断。
+
+能力状态包括 `unbound`（无映射）、`unlinked`（尚无授权记录）、`revoked`（已有撤销记录）、`blocked`（身份或授权不可确认）及 `authorized`（本地授权记录可用）。核验不访问在线服务、不刷新令牌、不创建目录或修改绑定。在线授权仍由 DWS 在实际请求时验证。修订是观察到的映射及本地授权文件代次，文件恢复、重授权或重新绑定后需要重新批准。核验本身不能锁住后续执行，外部操作仍须按站点维护流程串行化。
+
 请求头必须带 `x-dsh-connector-admin-token: <admin.token>`。
 
 | 方法 | 路径                        | 请求                           | 说明                                                                                            |

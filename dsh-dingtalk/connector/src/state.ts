@@ -7,6 +7,8 @@ import { provisionPrivateRuntime } from '../../enhancements/src/host/privacy.js'
 import { parseProfile } from '../../enhancements/src/shared/connector.js'
 
 export interface BindingEntry {
+  /** Introduced with binding verification. Existing mappings keep their original timestamp. */
+  bindingId?: string
   corpId: string
   userId: string
   createdAt: string
@@ -61,7 +63,7 @@ export class ConnectorState {
   }
   async readBindings(): Promise<BindingsFile> {
     try {
-      const info = await stat(this.bindingsPath)
+      const info = await lstat(this.bindingsPath)
       if (!info.isFile() || info.size > 65536) throw new Error('invalid bindings file')
       const value = JSON.parse(await readFile(this.bindingsPath, 'utf8')) as BindingsFile
       if (
@@ -99,14 +101,21 @@ export class ConnectorState {
       throw error
     }
   }
-  async setBinding(callerId: string, profile: { corpId: string; userId: string }): Promise<void> {
+  async setBinding(callerId: string, profile: { corpId: string; userId: string }): Promise<BindingEntry> {
     if (!CALLER.test(callerId)) throw new Error('invalid caller id')
     parseProfile(`${profile.corpId}:${profile.userId}`)
     const value = await this.readBindings()
-    value.bindings[callerId] = { corpId: profile.corpId, userId: profile.userId, createdAt: new Date().toISOString() }
+    const entry = {
+      corpId: profile.corpId,
+      userId: profile.userId,
+      createdAt: new Date().toISOString(),
+      bindingId: randomUUID(),
+    }
+    value.bindings[callerId] = entry
     await this.writeBindings(value)
     await this.provisionUser(callerId)
     await this.ensureCapabilityToken(callerId)
+    return entry
   }
   async removeBinding(callerId: string): Promise<boolean> {
     if (!CALLER.test(callerId)) throw new Error('invalid caller id')
@@ -201,7 +210,8 @@ export class ConnectorState {
     if (!CALLER.test(callerId)) return false
     try {
       const info = await lstat(join(this.pendingDirectory, callerId + '.json'))
-      return info.isFile() && !info.isSymbolicLink() && info.size <= 4096
+      if (!info.isFile() || info.size > 4096) throw new ConnectionServiceError('service_unavailable')
+      return true
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
       throw error

@@ -23,6 +23,12 @@ export class JsonStore<T> {
     return this.map.get(key)
   }
 
+  /** True only for a value explicitly present in this channel's current mapping. */
+  contains(value: T): boolean {
+    for (const candidate of this.map.values()) if (candidate === value) return true
+    return false
+  }
+
   set(key: string, value: T): void {
     this.map.set(key, value)
     this.save()

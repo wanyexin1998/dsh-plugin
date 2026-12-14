@@ -5,8 +5,20 @@ import { messageIdentity, sameIdentity, type DingTalkIdentity } from './identity
 import { readState, saveState } from './relay/state.js'
 import type { WorkspaceAuthority } from './workspace-tool-policy.js'
 
+import { createHash } from 'node:crypto'
+import type { MediaReceipt } from './outbound.js'
+import { ScheduleLedger, uuid, validateReceipt } from './schedule-ledger.js'
+import { oneShotRRule, scheduleDenial } from './schedule-provider.js'
+import type {
+  Creation,
+  NativeScheduleHost,
+  Occurrence,
+  ScheduledInput,
+  ScheduleCreationTiming,
+  ScheduleTask,
+} from './schedule-provider.js'
+
 const provider = 'dingtalk-native'
-const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
 
 /** Route data comes only from the authenticated conversation and the selected workspace. */
 export interface ScheduledOrigin {
@@ -18,28 +30,18 @@ export interface ScheduledOrigin {
   directoryIdentity: string
 }
 
-interface ScheduledInput {
-  id: string
-  source?: { kind: string; managedProvider?: string }
-}
-
-interface ScheduledTask {
-  sessionId: string
-  record: { id: string }
-  managed?: { provider: string; payload: string }
-}
-
-interface Delivery {
+interface Delivery extends Occurrence {
   task: string
   session: string
-  at: string
+  route: string
   origin: ScheduledOrigin
 }
 
 interface InteractiveInput {
   id: string
   origin: ScheduledOrigin
-  once: boolean
+  timing: ScheduleCreationTiming | undefined
+  requestId: string
 }
 
 interface Turn {
@@ -51,22 +53,34 @@ interface Turn {
   final: string[]
 }
 
-type Phase = 'started' | 'blocked' | 'failed' | 'sending' | 'accepted' | 'unknown'
 type Authority = (name: string) => WorkspaceAuthority | undefined
-export type ScheduleCreationTiming = 'once' | 'either'
 
-/** Read timing instructions outside quoted reminders and report content. */
-function requestsOneTimeSchedule(text: string): boolean {
+/** A quoted example or a negative instruction cannot grant repeating execution. */
+function requestedTiming(text: string): ScheduleCreationTiming | undefined {
   const instruction = text.replace(/「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"\n]*"|`[^`]*`/gu, ' ')
-  const repeats =
-    /每(?:隔|日|天|个?工作日|周|星期|月|年|\s*[0-9一二两三四五六七八九十半]*\s*(?:秒|分钟|小时|天|日|周|星期|月|年))|定期|周期性|\b(?:every|daily|weekly|monthly)\b/iu
-  if (repeats.test(instruction)) return false
-  return (
-    /(?:触发|执行|运行|提醒(?:我)?|跑)\s*(?:一次|一遍)|(?:只|仅)\s*(?:一次|一遍)|一次性(?:的)?(?:定时任务|提醒)|不(?:要)?(?:重复|循环)|\b(?:only once|just once|run once|one[- ]time)\b/iu.test(
+  if (
+    /(?:不要|不用|别|取消|禁止|无需)\s*(?:再)?(?:给我)?(?:创建|新建|设置|安排|提醒|定时|执行|运行)|\b(?:cancel|do not|don't)\s+(?:schedule|remind|create)\b/iu.test(
       instruction,
-    ) ||
-    /[0-9一二两三四五六七八九十半]+\s*(?:秒钟?|分钟|小时|天)后\s*(?:再)?(?:提醒我|触发|执行|运行)/u.test(instruction)
+    )
   )
+    return undefined
+  if (
+    /(?:只|仅)(?:需|要)?\s*(?:触发|执行|运行|提醒(?:我)?|跑)?\s*(?:一次|一遍)|一次性(?:的)?(?:定时任务|提醒)|不(?:要)?(?:重复|循环|每天|定期)|\b(?:only once|just once|run once|one[- ]time)\b/iu.test(
+      instruction.replace(/每次只(?:执行|触发|发送|提醒)一次/gu, ''),
+    )
+  )
+    return 'once'
+  if (
+    /每(?:隔|日|天|个?工作日|周|星期|月|年|\s*[0-9一二两三四五六七八九十半]*\s*(?:秒|分钟|小时|天|日|周|星期|月|年))|定期|周期性|\b(?:every|daily|weekly|monthly)\b/iu.test(
+      instruction,
+    )
+  )
+    return 'either'
+  return /定时|提醒|闹钟|(?:触发|执行|运行)\s*一次|[0-9一二两三四五六七八九十半]+\s*(?:秒钟?|分钟|小时|天)后\s*(?:再)?(?:触发|执行|运行)|\b(?:schedule|remind)\b/iu.test(
+    instruction,
+  )
+    ? 'once'
+    : undefined
 }
 
 function directoryIdentity(path: string): string {
@@ -107,52 +121,70 @@ function resultText(text: string): string {
   return prefix + content + suffix
 }
 
-/** Structural Host schedule API. The Host owns timers, storage rules, and model inbox admission. */
-export interface NativeScheduleHost {
-  createForAgent(agent: HostAgent, request: unknown, signal?: AbortSignal): Promise<unknown>
-  registerManagedDelivery(
-    name: string,
-    handler: {
-      select(agent: HostAgent): string | undefined
-      resolve(task: ScheduledTask): Promise<HostAgent>
-      track(agent: HostAgent, task: ScheduledTask, at: string, input: ScheduledInput): void
-      accepts(agent: HostAgent, input: ScheduledInput): boolean
-    },
-  ): () => void
-}
-
 /** Connect one employee's native scheduled turns to that employee's original direct conversation. */
 export class NativeSchedules {
   private readonly inbound = new WeakMap<HostAgent, InteractiveInput>()
   private readonly turns = new Map<string, Turn>()
   private readonly sending = new Set<Promise<void>>()
+  private readonly running = new Set<string>()
 
   constructor(
     private readonly deps: {
       state: string
       authority(): WorkspaceAuthority | undefined
+      tracksSession(id: string): boolean
       ownsSession(id: string, origin: ScheduledOrigin, binding: WorkspaceAuthority): boolean
       allowsAgent(agent: HostAgent): boolean
       restore(id: string, origin: ScheduledOrigin, binding: WorkspaceAuthority): Promise<HostAgent>
       query(name: string, binding: WorkspaceAuthority): WorkspaceAuthority | undefined
       configure(agent: HostAgent, grant?: Authority): void
-      send(binding: WorkspaceAuthority, text: string): Promise<unknown>
+      send(binding: WorkspaceAuthority, text: string): Promise<MediaReceipt>
       log(message: string): void
     },
   ) {}
 
+  private host?: NativeScheduleHost
   install(host: NativeScheduleHost): () => void {
-    return host.registerManagedDelivery(provider, {
-      select: (agent) => this.select(agent),
+    const dispose = host.registerDeliveryProvider(provider, {
+      kind: 'agent',
+      ownsSession: (id) => this.deps.tracksSession(id),
+      select: (agent, request) => this.select(agent, request),
+      status: (task) => {
+        this.check(task.target.sessionId, this.origin(task))
+        return ScheduleLedger.forTask(this.deps.state, provider, task).status(task, this.running.has(task.record.id))
+      },
+      acknowledged: (task, occurrence) =>
+        ScheduleLedger.forTask(this.deps.state, provider, task).acknowledged(occurrence),
+      authorize: (task, action) => {
+        this.check(task.target.sessionId, this.origin(task))
+        ScheduleLedger.forTask(this.deps.state, provider, task).authorize(task, action)
+      },
       resolve: async (task) => {
         const origin = this.origin(task)
-        return this.deps.restore(task.sessionId, origin, this.check(task.sessionId, origin))
+        const id = task.target.sessionId
+        return this.deps.restore(id, origin, this.check(id, origin))
       },
-      track: (agent, task, at, input) => {
+      track: (agent, task, occurrence, input) => {
         const origin = this.origin(task)
         this.check(agent.id, origin)
-        if (agent.id !== task.sessionId || !this.deps.allowsAgent(agent)) throw new Error('scheduled_agent_changed')
-        saveState(this.inputPath(input.id), { task: task.record.id, session: agent.id, at, origin } satisfies Delivery)
+        if (agent.id !== task.target.sessionId || !this.deps.allowsAgent(agent))
+          throw new Error('scheduled_agent_changed')
+        const ledger = ScheduleLedger.forTask(this.deps.state, provider, task)
+        ledger.authorize(task, occurrence.requestId === undefined ? 'dispatch' : 'manual')
+        if (input.source?.kind !== 'schedule' || input.source.managedProvider !== provider)
+          throw new Error('scheduled_route_invalid')
+        ledger.begin(occurrence, 'queued', input.id)
+        saveState(
+          this.inputPath(input.id),
+          {
+            task: task.record.id,
+            session: agent.id,
+            ...occurrence,
+            origin,
+            route: ledger.fingerprint(),
+          } satisfies Delivery,
+          true,
+        )
       },
       accepts: (agent, input) => {
         const turn = this.turns.get(agent.id)
@@ -166,6 +198,11 @@ export class NativeSchedules {
         )
       },
     })
+    this.host = host
+    return () => {
+      if (this.host === host) this.host = undefined
+      dispose()
+    }
   }
 
   inboundMessage(
@@ -175,10 +212,14 @@ export class NativeSchedules {
     directory: string,
     live: WorkspaceAuthority,
     text: string,
+    transportId = id,
   ): void {
     this.inbound.set(agent, {
       id,
-      once: requestsOneTimeSchedule(text),
+      timing: requestedTiming(text),
+      requestId: createHash('sha256')
+        .update(JSON.stringify([conversation, transportId]))
+        .digest('hex'),
       origin: {
         identity: live.identity,
         binding: live.bindingId,
@@ -195,13 +236,14 @@ export class NativeSchedules {
     const turn = this.turns.get(agent.id)
     const input = turn?.interactive
     if (!input || turn?.agent !== agent || turn.count !== 1 || !this.live(agent, input.origin)) return undefined
-    return input.once ? 'once' : 'either'
+    return input.timing
   }
 
   /** Observe actual inbox claims so scheduled output cannot attach to a different turn. */
   claim(agent: HostAgent, input: ScheduledInput, number: number): void {
     let turn = this.turns.get(agent.id)
     if (turn?.agent !== agent || turn.number !== number) {
+      if (turn?.scheduled?.delivery) this.running.delete(turn.scheduled.delivery.task)
       turn = { agent, number, count: 0, final: [] }
       this.turns.set(agent.id, turn)
     }
@@ -210,10 +252,13 @@ export class NativeSchedules {
       turn.scheduled ??= { input: input.id }
       try {
         const delivery = readState<Delivery | undefined>(this.inputPath(input.id), undefined)
-        if (delivery?.session === agent.id && this.live(agent, delivery.origin) && !this.previous(delivery)) {
-          this.record(delivery, 'started')
-          if (turn.scheduled.input === input.id) turn.scheduled.delivery = delivery
-          else this.record(delivery, 'blocked')
+        if (delivery?.session === agent.id && this.live(agent, delivery.origin)) {
+          const ledger = this.ledger(delivery)
+          ledger.claim(delivery, input.id)
+          if (turn.scheduled.input === input.id) {
+            turn.scheduled.delivery = delivery
+            this.running.add(delivery.task)
+          } else ledger.mark(delivery, input.id, { phase: 'blocked' })
         }
       } catch {
         this.deps.log('scheduled input state unavailable')
@@ -252,7 +297,11 @@ export class NativeSchedules {
         this.sending.add(work)
         void work
           .catch(() => this.deps.log('scheduled result could not be recorded'))
-          .finally(() => this.sending.delete(work))
+          .finally(() => {
+            if (scheduled.delivery) this.running.delete(scheduled.delivery.task)
+            this.sending.delete(work)
+            this.host?.refreshDeliveryProviders()
+          })
       }
     } else if (scheduled && event.type === 'assistant/message' && event.data?.turn === turn.number) {
       const blocks: unknown = event.data?.message?.content
@@ -275,20 +324,40 @@ export class NativeSchedules {
   }
 
   dispose(agent: HostAgent): void {
-    if (this.turns.get(agent.id)?.agent === agent) this.turns.delete(agent.id)
+    const turn = this.turns.get(agent.id)
+    if (turn?.agent !== agent) return
+    if (turn.scheduled?.delivery) this.running.delete(turn.scheduled.delivery.task)
+    this.turns.delete(agent.id)
   }
 
   async drain(): Promise<void> {
     await Promise.allSettled(this.sending)
   }
 
-  private select(agent: HostAgent): string | undefined {
+  private select(agent: HostAgent, request: Creation) {
     const input = this.turns.get(agent.id)?.interactive
-    return input && this.creationTiming(agent) ? JSON.stringify(input.origin) : undefined
+    const timing = this.creationTiming(agent)
+    if (!input || !timing) return
+    const rule = request.timing.rrule
+    const original = request.target?.kind === 'session' && request.target.sessionId === agent.id
+    const reason = scheduleDenial(timing, {
+      title: request.title,
+      prompt: request.prompt,
+      rrule: rule,
+      target: original ? 'this_session' : undefined,
+    })
+    if (reason || !rule || request.timing.kind !== 'rrule') throw new Error(reason ?? 'im_schedule_invalid')
+    return { payload: JSON.stringify(input.origin), requestId: input.requestId, once: oneShotRRule(rule) }
   }
 
-  private origin(task: ScheduledTask): ScheduledOrigin {
-    if (task.managed?.provider !== provider) throw new Error('invalid_schedule_provider')
+  private origin(task: ScheduleTask): ScheduledOrigin {
+    if (task.managed.provider !== provider) throw new Error('invalid_schedule_provider')
+    if (
+      task.managed.once &&
+      !['after', 'at'].includes(task.record.kind) &&
+      (task.record.kind !== 'rrule' || !task.record.rrule || !oneShotRRule(task.record.rrule))
+    )
+      throw new Error('im_schedule_once_required')
     return originOf(task.managed.payload)
   }
 
@@ -320,44 +389,31 @@ export class NativeSchedules {
     return join(this.deps.state, 'native-schedules', 'inputs', input + '.json')
   }
 
-  private runPath(delivery: Delivery): string {
-    if (!delivery.task.startsWith('schedule-') || !uuid.test(delivery.task.slice(9)))
-      throw new Error('scheduled_task_invalid')
-    return join(this.deps.state, 'native-schedules', 'runs', delivery.task + '.json')
-  }
-
-  private previous(delivery: Delivery): boolean {
-    const run = readState<{ at: string } | null>(this.runPath(delivery), null)
-    return run !== null && run.at >= delivery.at
-  }
-
-  private record(delivery: Delivery, phase: Phase): void {
-    const file = this.runPath(delivery)
-    const latest = readState<{ at: string } | null>(file, null)
-    if (latest && latest.at > delivery.at) return
-    saveState(file, { at: delivery.at, phase })
+  private ledger(delivery: Delivery): ScheduleLedger {
+    return new ScheduleLedger(this.deps.state, provider, delivery.task, delivery.route)
   }
 
   private async finish(turn: Turn, scheduled: NonNullable<Turn['scheduled']>, completed: boolean): Promise<void> {
-    const { delivery } = scheduled
-    if (!delivery) {
-      if (uuid.test(scheduled.input)) rmSync(this.inputPath(scheduled.input), { force: true })
-      return
-    }
+    const { delivery, input } = scheduled
+    if (!delivery) return
+    const ledger = this.ledger(delivery)
     const binding = turn.count === 1 && this.live(turn.agent, delivery.origin)
-    if (!binding) this.record(delivery, 'blocked')
+    if (!binding) ledger.mark(delivery, input, { phase: 'blocked' })
     else {
       const text = turn.final.join('\n\n').trim()
       const result = completed && text ? resultText(text) : '定时任务未生成结果，请查看 Cellgent 的任务会话。'
-      this.record(delivery, 'sending')
+      ledger.mark(delivery, input, { phase: 'result', business: completed && text ? 'completed' : 'failed' })
+      ledger.mark(delivery, input, { phase: 'sending' })
+      let channel: MediaReceipt
       try {
-        await this.deps.send(binding, result)
-        this.record(delivery, completed && text ? 'accepted' : 'failed')
+        channel = validateReceipt(await this.deps.send(binding, result))
       } catch {
-        this.record(delivery, 'unknown')
+        ledger.mark(delivery, input, { phase: 'unknown', channel: { status: 'unknown' } })
         this.deps.log('scheduled result delivery unconfirmed')
+        return
       }
+      ledger.mark(delivery, input, { phase: 'accepted', channel })
     }
-    rmSync(this.inputPath(scheduled.input), { force: true })
+    rmSync(this.inputPath(input), { force: true })
   }
 }

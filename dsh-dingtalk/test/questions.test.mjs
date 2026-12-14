@@ -241,6 +241,39 @@ test('DSH 原生 user-questions 请求通过 scoped answerer 完成 Plan Review'
   })
 })
 
+test('RC1 permission questions require an explicit one-use response and cannot grant remembered access', async () => {
+  const h = harness()
+  const answer = h.listeners.get('user-questions/request')
+  const request = {
+    agent: h.agent,
+    questions: [
+      {
+        id: 'access',
+        question: '是否允许？',
+        detail: '读取指定文件',
+        options: ['Never', 'No', 'Yes', 'Always'].map((label) => ({ label })),
+        intent: { kind: 'approval', approve: 'Yes', reject: 'No', remember: { approve: 'Always', reject: 'Never' } },
+      },
+    ],
+  }
+  const result = answer(request, assert.fail)
+  await Promise.resolve()
+  const code = /确认 ([A-F0-9]{6})/.exec(h.sent[0].text)[1]
+  assert.equal(h.manager.handleInbound(inbound({ text: '跳过' })), true)
+  assert.equal(h.manager.handleInbound(inbound({ text: '4' })), true)
+  assert.equal(h.manager.handleInbound(inbound({ text: '确认 ' + code })), true)
+  assert.deepEqual(await result, { answers: [{ id: 'access', selected: ['Yes'] }] })
+  assert.equal(h.manager.handleInbound(inbound({ text: '确认 ' + code })), false)
+  const controller = new AbortController()
+  const aborted = answer({ ...request, signal: controller.signal }, assert.fail)
+  controller.abort()
+  assert.deepEqual(await aborted, { answers: [{ id: 'access', selected: ['No'] }] })
+  assert.deepEqual(await answer({ ...request, agent: { ...h.agent } }, assert.fail), {
+    answers: [{ id: 'access', selected: ['No'] }],
+  })
+  await assert.rejects(answer({ ...request, wait: { timed: true, callId: 'a' } }, assert.fail), /im_approval_invalid/)
+})
+
 test('Plan Review 优先使用互动卡片并允许管理员批准', async () => {
   const created = []
   const h = harness(1_000, true, {

@@ -47,6 +47,8 @@ export interface CallOptions {
   sessionId?: string;
   workingDirectory?: string;
   approve?: (summary: string) => Promise<boolean>;
+  /** Host-only authority check immediately before starting a template read. */
+  authorize?: () => boolean;
 }
 export type DwsInput =
   | { operationId: 'dws.catalog'; args: { product?: string; query?: string; offset?: number; limit?: number } }

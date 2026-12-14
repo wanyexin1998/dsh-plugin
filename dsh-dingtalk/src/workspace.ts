@@ -17,17 +17,25 @@ export interface HostWorkspaceRegistry {
 export interface HostSessionHeader {
   readonly id: SessionId
   readonly cwd?: string
-  readonly origin?: 'subagent'
+  readonly origin?: 'subagent' | 'side' | 'rewind'
+  readonly isSeeded?: boolean
+  readonly delegationDepth?: number
+  readonly parentSession?: SessionId
 }
 
+interface HostSessionSnapshot {
+  readonly header: HostSessionHeader
+  readonly formatStatus?: 'current' | 'migration-required'
+}
 export interface HostSessionPersistence {
-  list(): Promise<HostSessionHeader[]>
+  list(): Promise<readonly (HostSessionHeader | HostSessionSnapshot)[]>
 }
 
 export interface WorkspaceLinkerOptions {
   cwd: string
   resolveRegistry(): HostWorkspaceRegistry | undefined
   resolvePersistence(): HostSessionPersistence | undefined
+  ownsHistory?(session: SessionId, cwd: string): boolean
   log(line: string): void
   attempts?: number
   retryIntervalMs?: number
@@ -92,7 +100,7 @@ export class WorkspaceLinker {
   private async migrate(workspace: HostWorkspace): Promise<void> {
     const persistence = this.opts.resolvePersistence()
     if (!persistence) return
-    let headers: HostSessionHeader[]
+    let headers: readonly (HostSessionHeader | HostSessionSnapshot)[]
     try {
       headers = await persistence.list()
     } catch (err) {
@@ -101,10 +109,26 @@ export class WorkspaceLinker {
     }
 
     let attached = 0
-    for (const header of headers) {
-      if (!header.cwd || header.origin === 'subagent' || workspace.sessionIds.includes(header.id)) continue
+    for (const item of headers) {
+      if (!item || typeof item !== 'object') continue
+      if ('header' in item && item.formatStatus !== undefined && item.formatStatus !== 'current') continue
+      const header = 'header' in item ? item.header : item
+      if (
+        !header ||
+        typeof header.id !== 'string' ||
+        !header.id ||
+        typeof header.cwd !== 'string' ||
+        !header.cwd ||
+        header.origin !== undefined ||
+        header.parentSession !== undefined ||
+        header.isSeeded ||
+        (header.delegationDepth ?? 0) !== 0 ||
+        workspace.sessionIds.includes(header.id)
+      )
+        continue
       try {
         if ((await realpath(header.cwd)) !== workspace.path) continue
+        if (this.opts.ownsHistory && !this.opts.ownsHistory(header.id, workspace.path)) continue
         await workspace.attachSession(header.id)
         attached++
       } catch (err) {

@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
 import { link, open, realpath, unlink } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import type { Artifact } from './schedule-ledger.js'
 import path from 'node:path'
 import { snapshot } from './file-transfer.js'
 
@@ -79,7 +80,7 @@ export async function createScheduledReport(
   name: string,
   signal: AbortSignal,
   authorize: () => void,
-): Promise<void> {
+): Promise<Artifact> {
   const data = await snapshot(directory, path.resolve(directory, reportInput(input)), signal)
   if (data.length > 4 * 1024 * 1024) throw new Error('scheduled_report_csv_too_large')
   const workbook = await convert(python, data, AbortSignal.any([signal, AbortSignal.timeout(30_000)]))
@@ -106,4 +107,5 @@ export async function createScheduledReport(
   } finally {
     await dir.close()
   }
+  return { file: name, sha256: createHash('sha256').update(workbook).digest('hex'), bytes: workbook.byteLength }
 }

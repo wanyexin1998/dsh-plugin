@@ -2,7 +2,7 @@
 
 本目录是 Issue #24 的服务端交付：`@wanyexin1998/dsh-dingtalk` 的独立 Connector，可单独构建、部署和备份，不依赖 Cellgent、cellgent-auth、DSH 核心或 Supabase，也不修改或 fork 官方 DWS CLI。
 
-- 版本锁定：`version.json`（Connector 0.1.0、协议 1、插件 `0.2.0-dev.12`、DWS 1.0.66 `f215043e…`）。
+- 版本锁定：`version.json`（Connector 0.2.0、协议 1、插件 `0.3.0-rc.1`、DWS 1.0.66 `f215043e…`）。
 - 底层复用：`enhancements/` 的 `DwsExecutor`、`ExecutionQueue`、`createLocalBackend`、`operations`、错误码与 `dws.lock.json` 版本锁。
 - 运行形态：一个 Connector 进程，多用户隔离；每个调用方一条 Unix Domain Socket（生产默认，`<state>/sockets/<callerId>/dsh.sock`）或仅测试用的 loopback + capability token。
 - 服务器能力：`dws.catalog`、`dws.describe`、`dws.execute`、`dws.jobs`，以及兼容的 `identity.getSelf`、`calendar.listEvents`、`docs.search`。`dws.execute` 包含读、写、文件和后台任务。其他 operationId 显式拒绝。写操作、文件和后台任务要先经过 Host 确认。
@@ -27,7 +27,7 @@ connector/
 ```bash
 # 1. 构建镜像（下载并校验固定 Linux DWS 归档和二进制，运行时不再下载）
 cd dsh-dingtalk
-docker build -f connector/docker/Dockerfile -t dsh-dingtalk-connector:0.1.0 .
+docker build -f connector/docker/Dockerfile -t dsh-dingtalk-connector:0.2.0 .
 
 # 2. 准备配置（绝不提交真实值）
 cd connector/deploy

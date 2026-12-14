@@ -7,6 +7,7 @@
  * chat message.
  */
 import { randomBytes } from 'node:crypto'
+import { registerChannelTool } from './host-tool-view.js'
 import type {
   HostAgent,
   HostAgentContext,
@@ -254,35 +255,22 @@ export class QuestionManager {
     if (this.installedContexts.has(agentCtx)) return
     const disposers: Array<() => void> = []
     try {
-      disposers.push(agentCtx.tools.register(this.definition()))
-      disposers.push(
-        agentCtx.on('user-questions/request', (request, next) => {
-          if (request.agent !== undefined && request.agent !== agent) return next()
-          if (!this.routes.has(agent.id)) return next()
-          return this.askNative(agent, request)
-        }),
-      )
+      disposers.push(registerChannelTool(agentCtx, agent, this.definition()))
       disposers.push(
         agentCtx.on(
-          'approval/request',
-          async (request) => {
-            // Once a request reaches this IM scope, missing/foreign context
-            // cannot borrow a Web approval handler or another Agent's route.
-            if (request.agent !== agent || !this.routes.has(agent.id) || !this.authorized(agent)) return 'unavailable'
-            let signal = request.signal
-            try {
-              const authority = this.opts.authorizationSignal?.(agent)
-              if (authority) signal = AbortSignal.any(signal ? [signal, authority] : [authority])
-            } catch {
-              return 'unavailable'
-            }
-            const outcome = await this.askApproval(agent, { ...request, signal })
-            // A binding may be revoked/replaced while the human is deciding.
-            // Preserve explicit refusal/cancellation, but never grant stale authority.
-            return outcome === 'allowed-once' && !this.authorized(agent) ? 'unavailable' : outcome
+          'user-questions/request',
+          (request, next) => {
+            if (request.questions.some((question) => question.intent?.kind === 'approval'))
+              return this.askNative(agent, request)
+            if (request.agent !== undefined && request.agent !== agent) return next()
+            if (!this.routes.has(agent.id)) return next()
+            return this.askNative(agent, request)
           },
           { prepend: true },
         ),
+      )
+      disposers.push(
+        agentCtx.on('approval/request', (request) => this.authorizeOnce(agent, request), { prepend: true }),
       )
     } catch (error) {
       for (const dispose of disposers.reverse()) dispose()
@@ -423,6 +411,30 @@ export class QuestionManager {
   }
 
   private async askNative(agent: HostAgent, request: HostUserQuestionRequest): Promise<HostUserQuestionAnswer> {
+    const approval = request.questions.find((question) => question.intent?.kind === 'approval')
+    if (approval?.intent?.kind === 'approval') {
+      const { approve, reject } = approval.intent
+      if (
+        request.questions.length !== 1 ||
+        request.wait ||
+        approval.multiSelect ||
+        !approval.detail ||
+        !approval.options?.some((option) => option.label === approve) ||
+        !approval.options.some((option) => option.label === reject) ||
+        approve === reject
+      )
+        throw new Error('im_approval_invalid')
+      // A remembered grant cannot be created by a card tap, a generic choice, or a skipped reply.
+      const allowed =
+        request.agent === agent &&
+        (await this.authorizeOnce(agent, {
+          agent,
+          toolName: approval.header || '权限申请',
+          reason: [approval.question, approval.detail].join('\n\n'),
+          signal: request.signal,
+        })) === 'allowed-once'
+      return { answers: [{ id: approval.id, selected: [allowed ? approve : reject] }] }
+    }
     const signal = request.signal ?? new AbortController().signal
     const answers: QuestionAnswer[] = []
     for (const [index, question] of request.questions.entries()) {
@@ -431,6 +443,23 @@ export class QuestionManager {
       )
     }
     return { answers }
+  }
+
+  private async authorizeOnce(agent: HostAgent, request: HostApprovalRequest): Promise<HostApprovalOutcome> {
+    // Once a request reaches this IM scope, missing/foreign context
+    // cannot borrow a Web approval handler or another Agent's route.
+    if (request.agent !== agent || !this.routes.has(agent.id) || !this.authorized(agent)) return 'unavailable'
+    let signal = request.signal
+    try {
+      const authority = this.opts.authorizationSignal?.(agent)
+      if (authority) signal = AbortSignal.any(signal ? [signal, authority] : [authority])
+    } catch {
+      return 'unavailable'
+    }
+    const outcome = await this.askApproval(agent, { ...request, signal })
+    // A binding may be revoked/replaced while the human is deciding.
+    // Preserve explicit refusal/cancellation, but never grant stale authority.
+    return outcome === 'allowed-once' && !this.authorized(agent) ? 'unavailable' : outcome
   }
 
   private async askApproval(agent: HostAgent, request: HostApprovalRequest): Promise<HostApprovalOutcome> {
@@ -575,7 +604,8 @@ export class QuestionManager {
     const planApprove = question.intent?.kind === 'plan-review' ? question.intent.approve : undefined
     // A plain two-option single-select maps 1:1 onto the two-button template:
     // approve = option 1, reject = option 2 — no extra template needed.
-    const twoOption = !question.intent && !question.multi_select && question.options?.length === 2
+    const twoOption =
+      !question.intent && !question.multi_select && !question.multiSelect && question.options?.length === 2
     const approveLabel = planApprove ?? (twoOption ? question.options![0].label : undefined)
     const rejectLabel = planApprove
       ? question.options?.find((option) => option.label !== planApprove)?.label

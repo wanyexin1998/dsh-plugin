@@ -91,6 +91,7 @@ export function createLocalBackend(settings: LocalSettings = {}, limits: Executi
       return await queue.run(async signal => {
         await identityCheck(signal);
         if (closed || signal.aborted) throw new ConnectionServiceError('execution_cancelled');
+        if (options.authorize && !options.authorize()) return { status: 'denied', reasonCode: 'permission_denied', retryable: false };
         if (request.args.background) {
           const data = jobs.start(options.sessionId, ready.contract.cli_path, (jobSignal, emit) => executor.execute(ready.argv, jobSignal, '', false, { ...(options.workingDirectory ? { cwd: options.workingDirectory } : {}), timeoutMs: 6 * 60 * 60 * 1000, onValue: emit }));
           return { status: 'ok', data };

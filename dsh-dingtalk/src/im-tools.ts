@@ -1,12 +1,13 @@
 import type { HostAgent, HostAgentContext, HostToolDefinition } from './host.js'
+import { channelToolView, registerChannelTool } from './host-tool-view.js'
 import { messageIdentity, sameIdentity, type DingTalkIdentity } from './identity.js'
 import { reviewedQueryTool } from './relay/connection-config.js'
 import type { ChannelBinding } from './relay/client.js'
 import { employeeWorkspaceTool } from './employee-workspace.js'
 import type { EmployeeChannelTools, EmployeeToolHost, ToolCall } from './employee-channel-tools.js'
-import type { ScheduleCreationTiming } from './native-schedules.js'
+import { scheduleDenial, type ScheduleCreationTiming } from './schedule-provider.js'
 
-// Reviewed ordinary tools in the pinned DSH 0.2.1-rc.5 profile. Unknown tools
+// Reviewed ordinary tools in the pinned DSH profile. Unknown tools
 // may start Agents outside this scope (workflow/ralph/custom delegation names),
 // so registration alone cannot prove that they retain the channel boundary.
 const workspaceTools = new Set([
@@ -90,16 +91,10 @@ export class ImTools {
       if (installed.agent !== agent) throw new Error('im_agent_changed')
       return
     }
-    const tools = ctx.tools as HostAgentContext['tools'] & {
-      guard?: (fn: (execution: ToolCall) => string | undefined) => () => void
-      schemas?: (agent: HostAgent) => readonly { name: string }[]
-      restrict?: (filter: { allow: readonly string[] }) => () => void
-      presentAs?: (mode: 'native') => () => void
-    }
-    if (!tools.guard || !tools.schemas || !tools.restrict || !tools.presentAs)
-      throw new Error('im_tool_boundary_unavailable')
-    const restrict = tools.restrict.bind(tools)
-    const schemas = tools.schemas.bind(tools)
+    const tools = channelToolView(ctx, agent)
+    const { restrict } = tools
+    let generation = 0
+    const admissions = new WeakMap<object, number>()
     const factory = this.factory()
     if (!factory) throw new Error('im_connection_service_unavailable')
     const host = ctx as HostAgentContext & QueryHost
@@ -113,18 +108,23 @@ export class ImTools {
       agent,
       relay: canQuery ? relay : undefined,
       refresh() {
+        generation++
         liftRestriction?.()
-        // Channel-owned tools are registered separately in the Agent's layer.
-        unregisterDirectory?.()
-        unregisterDirectory = undefined
-        const inherited = schemas(agent).map(({ name }) => name)
-        const allow = inherited
-          .filter((name) => name !== 'dingtalk_call' && name !== 'ask_user_question' && !mediaTools.has(name))
-          .filter((name) => denial(name) === undefined)
-        liftRestriction = restrict({ allow })
-        if (employeeTools && allow.includes('working_directory'))
-          unregisterDirectory = tools.register(employeeTools.workingDirectory(agent))
-        return denial('send_file') === undefined
+        liftRestriction = undefined
+        try {
+          unregisterDirectory?.()
+          unregisterDirectory = undefined
+          const allow = tools.inherited((name) => denial(name) === undefined)
+          liftRestriction = restrict({ allow })
+          // RC1 exposes the directory service without a generic working_directory tool.
+          if (employeeTools && (tools.registry ? !denial('working_directory') : allow.includes('working_directory')))
+            unregisterDirectory = registerChannelTool(ctx, agent, employeeTools.workingDirectory(agent))
+          return denial('send_file') === undefined
+        } catch (error) {
+          liftRestriction?.()
+          liftRestriction = restrict({ allow: [] })
+          throw error
+        }
       },
     }
     const prepared = new WeakMap<object, AbortSignal>()
@@ -139,14 +139,7 @@ export class ImTools {
       if (name === 'schedule_create') {
         const timing = !scope.scheduled && this.scheduleCreationTiming?.(agent)
         if (!timing) return 'im_schedule_private_required'
-        if (
-          timing === 'once' &&
-          args &&
-          typeof args === 'object' &&
-          ['every_seconds', 'daily', 'weekly', 'cron'].some((key) => key in args)
-        )
-          return 'im_schedule_once_required: 用户只要求执行一次。本次未创建任务，请改用 after_seconds 或 at 重试。'
-        return undefined
+        return args === undefined ? undefined : scheduleDenial(timing, args)
       }
       if (
         scope.scheduled &&
@@ -189,7 +182,7 @@ export class ImTools {
         return bindingFor(name) ? undefined : queryDenied
       }
       if (this.workspace) return 'im_tool_unavailable: im_tool_inheritance_unreviewed'
-      // DSH 0.2.1-rc.5 supplies cwd/preset composition, not a trusted
+      // The generic profile supplies cwd/preset composition, not a trusted
       // principal -> workspace entitlement contract. Keep this fail closed.
       return 'im_tool_unavailable: im_workspace_policy_unavailable: 宿主未提供可信用户与工作区权限绑定，无法安全继承此工具。'
     }
@@ -198,7 +191,7 @@ export class ImTools {
       () => scope.identity,
       () => ({ approval: host.get?.('approval'), workingDirectory: host.get?.('workingDirectory') }),
     )
-    const unregister = tools.register({
+    const unregister = registerChannelTool(ctx, agent, {
       ...tool,
       ...(this.canSendAttachment
         ? {
@@ -221,18 +214,25 @@ export class ImTools {
     let restorePresentation: (() => void) | undefined
     try {
       if (employeeTools) unregisterProjection = employeeTools.install(ctx as HostAgentContext & EmployeeToolHost, agent)
-      if (canQuery || employeeTools) {
+      if (tools.registry || canQuery || employeeTools) {
         // Host approval/scheduling can separate tool selection from execution.
         unregisterQuery = host.on(
           'tools/execute',
           async (exec, next) => {
             if (
+              tools.registry ||
               (employeeTools && employeeWorkspaceTool(exec.name)) ||
               exec.name === 'schedule_create' ||
               !!scope.scheduled
             ) {
-              const reason = exec.agent === agent ? denial(exec.name, exec.arguments) : 'im_agent_mismatch'
+              const reason =
+                exec.agent === agent ? (denial(exec.name, exec.arguments) ?? tools.deny(exec)) : 'im_agent_mismatch'
               if (reason) throw new Error(reason)
+            }
+            if (tools.registry) {
+              const admitted = admissions.get(exec)
+              admissions.delete(exec)
+              if (admitted !== generation) throw new Error('im_tool_admission_changed')
             }
             if (!reviewedQueryTool(exec.name) || !canQuery) return next()
             const binding = exec.agent === agent && bindingFor(exec.name)
@@ -252,17 +252,18 @@ export class ImTools {
       }
       unregisterGuard = tools.guard((exec) => {
         if (exec.agent !== agent) return 'im_agent_mismatch'
-        const reason = denial(exec.name, exec.arguments)
+        const reason = denial(exec.name, exec.arguments) ?? tools.deny(exec)
         if (reason !== undefined) return reason
         if (reviewedQueryTool(exec.name)) {
           const binding = bindingFor(exec.name)
           if (!binding) return queryDenied
           prepared.set(exec, binding.signal)
         }
+        if (tools.registry) admissions.set(exec, generation)
         return undefined
       })
       // PTC transport is outside the inherited registry mask and is unavailable in this channel.
-      restorePresentation = tools.presentAs('native')
+      restorePresentation = tools.present()
       liftRestriction = restrict({ allow: [] })
     } catch (error) {
       restorePresentation?.()

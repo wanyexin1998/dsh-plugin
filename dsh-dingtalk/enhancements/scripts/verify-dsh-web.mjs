@@ -95,7 +95,7 @@ export async function apply(ctx) {
   await page.getByText('尚未连接钉钉', { exact: true }).waitFor({ timeout: 15000 });
   assert.equal(await page.getByRole('button', { name: '连接钉钉', exact: true }).count(), 1);
   await page.screenshot({ path: 'artifacts/browser/native-web-settings.png', fullPage: true });
-  checks.push('official npm DSH 0.2.1-rc.5 boots installed Bundle with zero core source changes');
+  checks.push('official npm DSH 0.3.0-rc.1 boots installed Bundle with zero core source changes');
   checks.push('assembled native settings offers Connect immediately without private JSON and calls actual authenticated Host RPC');
   // Exercise the installed, unmodified production Host and real public bootstrap.
   // Stop at the provider URL: no authorization request/account/consent is submitted.

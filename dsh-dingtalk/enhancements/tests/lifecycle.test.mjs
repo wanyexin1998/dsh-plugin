@@ -3,11 +3,37 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { Context } from '@deepseek-ai/cordis';
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots';
+import { loadSlotCore } from '../scripts/g0/slot-core.mjs';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as host from '../lib/host/index.js';
 import { sandbox } from '../scripts/g0/runtime.mjs';
+
+test('leased views keep the tool summary without authorization settings, cache access, or RPC', async () => {
+  const SlotCore = await loadSlotCore(new URL(import.meta.resolve('@deepseek-ai/dsh-client-ui-slots/client')));
+  const slots = new SlotCore();
+  const owner = slots.register({ name: 'root', children: { 'conversation.chat.turnTail': { kind: 'list', scope: 'session' }, 'settings.section': { kind: 'list', scope: 'root' }, 'tool.call.toolview': { kind: 'keyed', scope: 'session' } } }, () => null);
+  const location = new URL('https://cellgent.test/_cellgent/view/lease.gen/');
+  let client, requests = 0, cache = 0;
+  vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), {
+    URL, document: { baseURI: location.href }, sessionStorage: { getItem() { cache++; } },
+    window: { location, __ModuleLoader__: { load({ factory }) { client = factory(() => React); } } },
+  });
+  const ctx = new Context();
+  ctx.provide('slots', slots);
+  ctx.provide('connection', { rpc: { async call() { requests++; } } });
+  ctx.provide('locale', { getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} });
+  try {
+    const fiber = await ctx.plugin(client, { mode: 'connector' });
+    assert.equal(slots.entriesOfSlot('tool.call.toolview')[0].options.key, 'dingtalk_call');
+    assert.equal(slots.entriesOfSlot('settings.section').length, 0);
+    assert.equal(slots.entriesOfSlot('conversation.chat.turnTail').length, 0);
+    assert.equal(requests, 0);
+    assert.equal(cache, 0);
+    await fiber.dispose();
+    assert.equal(slots.entriesOfSlot('tool.call.toolview').length, 0);
+  } finally { await ctx.fiber.dispose(); owner(); }
+});
 
 test('real Cordis: host service loads, fails closed, unloads, and reloads cleanly', async () => {
   const saved = process.env.DSH_DINGTALK_CONFIG_FILE;
@@ -31,6 +57,7 @@ test('real Cordis: host service loads, fails closed, unloads, and reloads cleanl
 });
 
 test('DSH platform Client registers a real settings slot; unloading leaves existing sections intact', async () => {
+  const SlotCore = await loadSlotCore(new URL(import.meta.resolve('@deepseek-ai/dsh-client-ui-slots/client')));
   const slots = new SlotCore();
   const owner = slots.register({ name: 'root', children: { 'conversation.chat.turnTail': { kind: 'list', scope: 'session' }, 'settings.section': { kind: 'list', scope: 'root' }, 'tool.call.toolview': { kind: 'keyed', scope: 'session' } } }, () => null);
   const general = slots.register({ name: 'settings.section', id: 'general', order: 0, label: '通用' }, () => null);

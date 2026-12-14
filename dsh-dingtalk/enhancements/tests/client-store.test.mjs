@@ -3,6 +3,48 @@ import { test } from 'node:test';
 import { PromptRegistry } from '../lib/client/prompts.js';
 import { ConnectionStore } from '../lib/client/store.js';
 
+test('Cellgent generations isolate cached authorization and a changed base stops open tabs', async t => {
+  const b = browser(t);
+  const origin = 'https://cellgent.test';
+  const previous = globalThis.document;
+  t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
+  const path = '/_cellgent/run/one/';
+  globalThis.window.location = { origin, pathname: path + 'settings', search: '', hash: '#dingtalk' };
+  globalThis.document = { baseURI: origin + path };
+  const prior = JSON.stringify({ browserId: 'cached-owner', transaction: transaction() });
+  b.cache.set('dsh-dingtalk-ui-v1', prior);
+  const bootstraps = [];
+  const connection = { rpc: { async call(channel, endpoint, payload) {
+    assert.equal(channel, '/api');
+    if (endpoint === 'dsh-dingtalk/bootstrap') {
+      bootstraps.push(payload);
+      return { ok: true, value: { browserId: 'owner-' + bootstraps.length } };
+    }
+    assert.equal(endpoint, 'dsh-dingtalk/status');
+    return { ok: true, value: { state: 'unlinked' } };
+  } } };
+  const first = new ConnectionStore(connection);
+  disposals.get(t).push(() =>first.dispose());
+  await first.refresh();
+  assert.deepEqual(bootstraps[0], { browserId: '', context: { origin, returnPath: path + 'settings#dingtalk' } });
+  assert.equal(first.get().transaction, undefined);
+  const same = new ConnectionStore(connection);
+  disposals.get(t).push(() => same.dispose());
+  await same.refresh();
+  assert.equal(bootstraps[1].browserId, 'owner-1');
+  globalThis.document.baseURI = origin + '/_cellgent/run/two/';
+  assert.throws(() => new ConnectionStore(connection), /unavailable/);
+  globalThis.window.location.pathname = '/_cellgent/run/two/';
+  await assert.rejects(first.relay('disconnect'), /page changed/);
+  const other = new ConnectionStore(connection);
+  disposals.get(t).push(() => other.dispose());
+  await other.refresh();
+  assert.equal(bootstraps[2].browserId, '');
+  assert.equal(b.cache.get('dsh-dingtalk-ui-v1'), prior);
+  globalThis.document.baseURI = 'https://unrelated.test/_cellgent/run/two/';
+  assert.throws(() => new ConnectionStore(connection), /unavailable/);
+});
+
 test('one authorization prompt owner per conversation survives retries and transfers only on unmount', () => {
   let revision = 0;
   const prompts = new PromptRegistry(() => revision);

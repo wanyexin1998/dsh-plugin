@@ -30,6 +30,23 @@ check(
 )
 check('dws.linuxAmd64.binarySha256', dws.linuxAmd64.binarySha256, lock.dws.binaryChecksums['linux-x64'])
 check('plugin.version', manifest.plugin.version, plugin.version)
+check('dsh.target', manifest.dsh.apiTargetVersion, plugin.devDependencies['@deepseek-ai/dsh-client-ui-slots'])
+check(
+  'gateway.tarball',
+  /ARG PLUGIN_TARBALL=(.+)/.exec(await read('deploy', 'gateway', 'Dockerfile'))?.[1],
+  `wanyexin1998-dsh-dingtalk-${plugin.version}.tgz`,
+)
+check('connector.version', manifest.connectorVersion, JSON.parse(await read('package.json')).version)
+check(
+  'connector.image',
+  /org\.opencontainers\.image\.version="([^"]+)"/.exec(dockerfile)?.[1],
+  manifest.connectorVersion,
+)
+check(
+  'connector.runtime',
+  /export const CONNECTOR_VERSION = '([^']+)'/.exec(await read('src', 'server.ts'))?.[1],
+  manifest.connectorVersion,
+)
 const dockerArg = (name) => new RegExp(`ARG ${name}=([^\\s]+)`).exec(dockerfile)?.[1]
 check('Dockerfile.DWS_ARCHIVE_SHA256', dockerArg('DWS_ARCHIVE_SHA256'), dws.linuxAmd64.archiveSha256)
 check('Dockerfile.DWS_BINARY_SHA256', dockerArg('DWS_BINARY_SHA256'), dws.linuxAmd64.binarySha256)

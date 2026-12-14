@@ -5,6 +5,10 @@ import type { InboundMessage } from './stream.js'
 
 export interface ToolCall {
   readonly name: string
+  readonly definition?: object
+  readonly parent?: object
+  readonly host?: object
+  readonly rootCallId?: string
   readonly agent?: HostAgent
   readonly callId?: string
   readonly arguments?: unknown

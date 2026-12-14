@@ -131,6 +131,7 @@ export async function createRemoteConnection(settings: RemoteSettings, limits: E
           confirmed = true;
         }
       }
+      if (callOptions.authorize && !callOptions.authorize()) return { status: 'denied', reasonCode: 'permission_denied', retryable: false };
       const sessionId = parseOptionalSessionId(callOptions.sessionId);
       const value = await call<{ result: InvokeResult }>(CONNECTOR_ROUTES.invoke, {
         operationId: request.operationId,

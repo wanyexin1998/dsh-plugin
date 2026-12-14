@@ -8,9 +8,9 @@
 
 | 项             | 值                                                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Connector 版本 | `0.1.0`（协议 `1`）                                                                                                  |
-| 插件版本       | `@wanyexin1998/dsh-dingtalk` `0.2.0-dev.12`                                                                          |
-| DSH API        | `0.2.1-rc.5`（`web` profile）                                                                                        |
+| Connector 版本 | `0.2.0`（协议 `1`）                                                                                                  |
+| 插件版本       | `@wanyexin1998/dsh-dingtalk` `0.3.0-rc.1`                                                                            |
+| DSH API        | `0.3.0-rc.1`（`web` profile）                                                                                        |
 | DWS            | `1.0.66`，commit `f215043e676d6889e1ddce3464828d8b1ec40c31`                                                          |
 | Linux 归档     | `dws-linux-amd64.tar.gz`，size `19396103`，SHA256 `27cd2821e1f6523d1eeaf5688c23502bddbdd858cf82e32c197853065418bef8` |
 | Linux 二进制   | `dws`，size `58091152`，SHA256 `4ee71b2e1d1d4b888dd41dbda6193d213636971196f0641d4ef1c74d12b49607`，mode `0755`       |
@@ -23,8 +23,8 @@
 ```bash
 cd dsh-dingtalk
 node connector/scripts/check-pins.mjs
-docker build -f connector/docker/Dockerfile -t dsh-dingtalk-connector:0.1.0 .
-docker run --rm --entrypoint node dsh-dingtalk-connector:0.1.0 /app/lib/main.mjs version
+docker build -f connector/docker/Dockerfile -t dsh-dingtalk-connector:0.2.0 .
+docker run --rm --entrypoint node dsh-dingtalk-connector:0.2.0 /app/lib/main.mjs version
 ```
 
 镜像由两个 builder stage 组成：一是固定 DWS 下载/校验/安装，二是用 `connector/package-lock.json` 执行 `npm ci` 并从源码构建 Connector（`scripts/build.mjs` 会拒绝双 shebang 并实跑 `node lib/main.mjs version`）。因此干净检出、无宿主 `connector/lib`、无宿主 `node_modules` 也能构建；构建机需要访问 npm registry 与固定 DWS release URL（可用 `DWS_ARCHIVE_URL` 指向镜像，但 SHA256 仍由锁文件固定）。运行时镜像内容：非 root `10001:10001`、只读根文件系统可用、`/opt/dws/bin/dws`（root 所有、0555）、`/app/lib`、`/app/version.json`、`/app/dws.lock.json`、私有卷 `/var/lib/dsh-dingtalk-connector`、健康检查命令。模型/会话不进入 Connector。
@@ -32,7 +32,7 @@ docker run --rm --entrypoint node dsh-dingtalk-connector:0.1.0 /app/lib/main.mjs
 镜像摘要由发布流水或人工记录：
 
 ```bash
-docker inspect --format '{{index .RepoDigests 0}}' dsh-dingtalk-connector:0.1.0
+docker inspect --format '{{index .RepoDigests 0}}' dsh-dingtalk-connector:0.2.0
 # 部署模板要求用 digest 固定，例如 CONNECTOR_IMAGE=registry.example/dsh-dingtalk-connector@sha256:...
 ```
 
@@ -79,11 +79,11 @@ docker compose down        # 移除容器，保留命名卷
 
 ```bash
 cd dsh-dingtalk && pnpm run build && npm pack --pack-destination artifacts
-docker build -f connector/deploy/gateway/Dockerfile -t dsh-dingtalk-gateway:0.2.0-dev.12 artifacts
+docker build -f connector/deploy/gateway/Dockerfile -t dsh-dingtalk-gateway:0.3.0-rc.1 artifacts
 cd connector/deploy
 cp gateway/gateway.json.example gateway.json   # 填入 clientId/clientSecret/corpId/publicOrigin（不进 Git/镜像）
 cp gateway/gateway.env.example gateway.env     # 进程环境；如 NODE_OPTIONS，可按需调整
-export GATEWAY_IMAGE=dsh-dingtalk-gateway:0.2.0-dev.12
+export GATEWAY_IMAGE=dsh-dingtalk-gateway:0.3.0-rc.1
 docker compose -f gateway.compose.yaml --profile robot up -d
 ```
 

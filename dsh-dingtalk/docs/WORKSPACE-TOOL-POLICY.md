@@ -58,9 +58,17 @@ Cellgent 每个员工席位使用自己的工作卷。网页登录和钉钉发�
 
 ## 员工定时任务
 
+企业席位同时加载 `@wanyexin1998/dsh-dingtalk/web`（`mode: connector`）和频道插件 `@wanyexin1998/dsh-dingtalk`。不要同时装配 `/relay-ui`。使用 DSH 0.3.0-rc.1 的 `@deepseek-ai/dsh-tool-registry-native` 和 `@deepseek-ai/dsh-tool-schedule`，禁用 PTC。Cellgent 的 `@deepseek-ai/dsh-schedule` 配置 `requiredDeliveryProviders: [dingtalk-native]`，保证接收方策略缺席时不能绕过私聊授权。旧 `dingtalk-private` 只在已授权连接在线时注册，不加入此列表。
+
+频道插件配置 `robotConnection.mode: enterprise`，保留该席位的企业、机器人、网关和 `workspaceTools: { userId, root }`。企业与员工须分别匹配 `CELLGENT_DINGTALK_CORP_ID` 和 `CELLGENT_DINGTALK_USER_ID`。`DSH_DINGTALK_CONNECTOR_SOCKET` 指向 `/run/dsh-connector/dsh.sock`，`/workspace` 工作目录和 `/home/cellgent` 主目录须挂载同一员工卷，工作区根目录须在卷内。上述条件不满足时企业调度不会启动。
+
 在企业员工席位启用 `nativeScheduledTasks` 后，在本人机器人私聊直接说明执行时间、频率和工作内容。模型通过宿主原生 `schedule_create` 保存任务。比如「3 分钟后提醒我看订单，只提醒一次」是单次任务，「每天早上 9 点汇报订单」是周期任务。已明确为单次的请求会拒绝周期参数，让模型改用单次参数。未指定时区时使用 `nativeScheduleTimeZone`，默认 Asia/Shanghai。网页「自动化任务」可以查看任务、改期或删除。
 
 到点后宿主恢复任务原会话，模型可以使用原员工工作区的文件和命令工具。实时问数使用该席位已配置的只读查询工具，每次执行检查当前有效的员工绑定。模型生成的文件留在本人工作区，机器人把最终文字摘要发回本人原私聊。接口结果不明时保留待核对状态，同一任务时点不自动重发。
+
+本次创建只接收 `target: this_session` 和明确的两行 `DTSTART`、`RRULE`。仅执行一次时使用 `RRULE:FREQ=DAILY;COUNT=1`。私聊消息重传不会重复建单。手动执行只对活跃的周期任务开放，重试沿用原请求标识。编辑不得改变单次约束、指令或接收方。
+
+保留席位原有的会话目录、授权记录、`native-schedules/` 和 `scheduled/`，同时持久化新增的 `schedule-receipts/`。恢复前核对相同席位、工作区、渠道回执与原任务。已受理仅证明渠道接收，失败通知不代表业务完成。对授权失效、记录缺失、发送途中中断或结果未知的任务，请先查原私聊与渠道回执。不要删除记录、换收件人、改投普通会话或批量重跑。发生回滚时先暂停调度，旧版不能读取手动请求的独立去重记录。
 
 网页聊天和钉钉私聊均已移除 `/dt-task`。曾用该命令创建的任务仍可在网页看到。已有任务的席位应保持 `scheduledTasks: true`，由原投递方继续按已保存的时间、状态和接收方执行。关闭后停止投递，重新打开时仍由原调度规则处理错过的时点。旧 CSV 报表仍在原工作区生成 XLSX。
 
@@ -110,7 +118,7 @@ queryTools:
 
 ## 可继承的普通工具
 
-仅允许已核实的 DSH `0.2.1-rc.5` 普通工具名称进入宿主原有执行链。工具仍须已注册、可见且被宿主有效策略允许；禁用、restriction、guard、沙箱及审批都不会被插件覆盖。
+仅允许已核实的 DSH `0.3.0-rc.1` 普通工具名称进入宿主原有执行链。工具仍须已注册、可见且被宿主有效策略允许；禁用、restriction、guard、沙箱及审批都不会被插件覆盖。
 
 | 类别          | 工具                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------- |
@@ -155,16 +163,19 @@ pnpm run test:pack
 # 独立安装固定公开运行库，不启动 DSH 服务或机器人
 mkdir -p /tmp/dsh-issue27-runtime
 npm install --prefix /tmp/dsh-issue27-runtime --ignore-scripts \
-  @deepseek-ai/cordis@4.0.5 \
-  @deepseek-ai/dsh-system-prompt@0.2.1-rc.5 \
-  @deepseek-ai/dsh-tools@0.2.1-rc.5 \
-  @deepseek-ai/dsh-scope@0.2.1-rc.5
+  @deepseek-ai/cordis@4.2.0 \
+  @deepseek-ai/dsh-session-data-persisted@0.3.0-rc.1 \
+  @deepseek-ai/dsh-session-projection@0.3.0-rc.1 \
+  @deepseek-ai/dsh-tool-registry-native@0.3.0-rc.1 \
+  @deepseek-ai/dsh-system-prompt@0.3.0-rc.1 \
+  @deepseek-ai/dsh-tools@0.3.0-rc.1 \
+  @deepseek-ai/dsh-scope@0.3.0-rc.1
 DSH_TEST_RUNTIME=/tmp/dsh-issue27-runtime node scripts/verify-boundary.mjs
 ```
 
 `personal-workspace-runtime.test.mjs` 通过公开 apply 使用真实 Bridge/Commands/策略，覆盖无 DWS 授权时普通工具、跨主体拒绝、队列撤销/换绑、setup commit、有效恢复、旧会话/外部实例和 `/cd`。`workspace-tool-policy.test.mjs` 覆盖真实路径、profile/配对隔离、重启和执行期间取消；审批测试覆盖返回前撤销；Relay 测试使用真实本地 socket 和合成 OAuth，区分 DWS 注销与机器人撤销。
 
-`verify-boundary.mjs` 使用真实固定 ToolRuntime/Scope，验证普通 `read` 正向调用、宿主 guard/restrict、审批决策、实际 scheduler prepare/dispatch 间撤销及执行中取消。工具、渠道和审批答复为离线夹具；未宣称真实机器人、真实审批 UI 或 PTC 解释器联调通过。
+`verify-boundary.mjs` 使用真实固定版 ToolsService、Scope、原生注册表和批量执行管线，验证普通 `read` 正向调用、宿主 guard/restrict、审批决策、实际 scheduler prepare/dispatch 间撤销及执行中取消。工具、渠道和审批答复为离线夹具；未宣称真实机器人、真实审批 UI 或 PTC 解释器联调通过。
 
 完整结果在 PR 中记录。已知原始基线 `0c50a3b` 的 Web/DWS 环境限制：三个测试固定读取缺失的 `.cache/dingtalk-g0/bin-amd64/dws.exe`，一个进程树超时/Abort 夹具未及时达到预期状态；默认 umask 0077 还会收紧 doctor 的 0644 权限夹具，因此测试子 shell 使用 0022。没有删改/跳过失败测试使 CI 变绿。
 

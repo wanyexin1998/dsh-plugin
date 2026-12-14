@@ -11,6 +11,7 @@ import type { HostConnection } from './ui-rpc.js';
 import { catalog } from '../catalog/index.js';
 import type { ToolHost } from './tool.js';
 import { dingtalkTool } from './tool.js';
+import { templateReads } from './template-reads.js';
 import { readFile } from 'node:fs/promises';
 
 export interface ImToolFactory {
@@ -18,10 +19,10 @@ export interface ImToolFactory {
   createTool(identity: () => { corpId: string; userId: string } | undefined, host: () => ToolHost): ReturnType<typeof dingtalkTool>;
 }
 declare module '@deepseek-ai/cordis' {
-  interface Context { dingtalkConnection: DingtalkConnectionService; dingtalkImTools: ImToolFactory }
+  interface Context { dingtalkConnection: DingtalkConnectionService; dingtalkImTools: ImToolFactory; dingtalkTemplateReads: ReturnType<typeof templateReads> }
 }
 export const name = 'dsh-dingtalk';
-export const provide = ['dingtalkConnection', 'dingtalkImTools'];
+export const provide = ['dingtalkConnection', 'dingtalkImTools', 'dingtalkTemplateReads'];
 export async function apply(ctx: Context, config: unknown): Promise<void> {
   const parsed = parseHostConfig(config);
   const profile = ctx.get('profileContext') as { dir?: string } | undefined;
@@ -33,6 +34,7 @@ export async function apply(ctx: Context, config: unknown): Promise<void> {
   const owner = createConnectionService(managed.backend);
   ctx.effect(() => () => owner.dispose());
   ctx.provide('dingtalkConnection', owner.service);
+  ctx.provide('dingtalkTemplateReads', templateReads(managed));
   // Host-only service. IM gets the same managed reader, with its transport identity
   // checked on every call; no account selector is exposed to the model or Client.
   ctx.provide('dingtalkImTools', {

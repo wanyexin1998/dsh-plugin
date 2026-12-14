@@ -234,7 +234,7 @@ export class Bridge {
           this.opts.log(`resumed session ${bound} for conversation ${conversationId}`)
           return this.own(handle)
         } catch (err) {
-          if (expected !== undefined) throw err
+          if (expected !== undefined || authorization) throw err
           this.opts.log(`resume ${bound} failed (${err instanceof Error ? err.message : err}); creating fresh`)
         }
     }

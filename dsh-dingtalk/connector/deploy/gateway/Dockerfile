@@ -1,7 +1,7 @@
 # Gateway image for the existing shared-robot implementation. Build context: dsh-dingtalk/artifacts
 # containing exactly one packed @wanyexin1998/dsh-dingtalk tarball.
 FROM node:22-bookworm-slim
-ARG PLUGIN_TARBALL=wanyexin1998-dsh-dingtalk-0.2.0-dev.12.tgz
+ARG PLUGIN_TARBALL=wanyexin1998-dsh-dingtalk-0.3.0-rc.1.tgz
 RUN groupadd --gid 10002 gateway \
  && useradd --uid 10002 --gid 10002 --no-create-home --home-dir /var/lib/dsh-dingtalk-gateway --shell /usr/sbin/nologin gateway \
  && mkdir -p /var/lib/dsh-dingtalk-gateway /etc/dsh-dingtalk \

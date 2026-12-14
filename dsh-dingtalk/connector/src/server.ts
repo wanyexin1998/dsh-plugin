@@ -24,7 +24,7 @@ import type { BindingEntry } from './state.js'
 import { UserSession } from './session.js'
 import type { AuthorizationBridge } from './session.js'
 
-export const CONNECTOR_VERSION = '0.1.0'
+export const CONNECTOR_VERSION = '0.2.0'
 const MAX_BODY = 65536
 const digest = (value: string) => createHash('sha256').update(value).digest()
 const safeEqual = (left: string, right: string): boolean => timingSafeEqual(digest(left), digest(right))
@@ -103,11 +103,13 @@ export class ConnectorServer {
   private auth: AuthorizationBridge | undefined
   private servers: Server[] = []
   private listeners = new Map<string, Server>()
+  private listenerFiles = new Map<string, string>()
   private adminServer: Server | undefined
   private loopbackServer: Server | undefined
   private loopbackAdmin: Server | undefined
   private tokens = new Map<string, string>()
   private adminToken = ''
+  private bindingTail: Promise<void> = Promise.resolve()
   private closed = false
   private readonly testIdentity: boolean
   constructor(private readonly config: ConnectorConfig) {
@@ -208,15 +210,23 @@ export class ConnectorServer {
     this.servers.push(server)
     return server
   }
-  private startCallerListener(callerId: string): Promise<Server> {
+  private async listenerIdentity(callerId: string): Promise<string> {
+    const directory = await lstat(this.callerSocketDirectory(callerId), { bigint: true })
+    const socket = await lstat(this.callerSocketPath(callerId), { bigint: true })
+    if (!directory.isDirectory() || !socket.isSocket()) throw new ConnectionServiceError('service_unavailable')
+    return [directory.dev, directory.ino, socket.dev, socket.ino].join(':')
+  }
+  private async startCallerListener(callerId: string): Promise<Server> {
     const directoryMode = this.config.socketMode === 0o660 ? 0o750 : 0o700
-    return this.listenUnix(
+    const server = await this.listenUnix(
       this.callerSocketPath(callerId),
       (req, res) => {
         void this.business(callerId, req, res)
       },
       directoryMode,
     )
+    this.listenerFiles.set(callerId, await this.listenerIdentity(callerId))
+    return server
   }
   private async startUnix(): Promise<void> {
     await mkdir(this.state.socketsDirectory, { recursive: true, mode: 0o700 })
@@ -378,11 +388,17 @@ export class ConnectorServer {
       throw new ConnectionServiceError('invalid_request')
   }
   private async admin(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let unlock: (() => void) | undefined
     try {
       if (this.closed) throw new ConnectionServiceError('service_disposed')
       this.authorizeAdmin(req)
       const url = new URL(req.url ?? '/', 'http://connector.invalid')
       if (url.search) throw new ConnectionServiceError('invalid_request')
+      const route = ADMIN.find((item) => item.path === url.pathname)
+      if (!route || !route.methods.includes(req.method ?? '')) {
+        respond(res, route ? 405 : 404, { ok: false, error: { code: 'invalid_request' } })
+        return
+      }
       if (url.pathname === CONNECTOR_ROUTES.adminHealth) {
         ok(res, {
           ok: true,
@@ -394,6 +410,19 @@ export class ConnectorServer {
         return
       }
       const body = await readBody(req)
+      // Serialize mapping mutations with verification. Never wait on a request body while owning the lock.
+      if (url.pathname !== CONNECTOR_ROUTES.adminCallers) {
+        const preceding = this.bindingTail
+        this.bindingTail = new Promise((resolve) => {
+          unlock = resolve
+        })
+        await preceding
+        if (this.closed || res.destroyed) throw new ConnectionServiceError('service_disposed')
+      }
+      if (url.pathname === CONNECTOR_ROUTES.adminVerifyBinding) {
+        ok(res, await this.verifyBinding(body))
+        return
+      }
       if (url.pathname === CONNECTOR_ROUTES.adminCallers) {
         exact(body, [])
         const callers = []
@@ -456,7 +485,76 @@ export class ConnectorServer {
       respond(res, 404, { ok: false, error: { code: 'invalid_request' } })
     } catch (error) {
       fail(res, error)
+    } finally {
+      unlock?.()
     }
+  }
+  /** Resolve one expected owner on the private admin channel, without leaking other callers or invoking DWS. */
+  private async verifyBinding(body: Record<string, unknown>) {
+    exact(body, ['callerId', 'corpId', 'userId', 'siteId', 'expectedRevision'])
+    const { siteId, expectedRevision } = body
+    if (
+      !this.config.siteId ||
+      siteId !== this.config.siteId ||
+      (expectedRevision !== undefined &&
+        (typeof expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRevision)))
+    )
+      throw new ConnectionServiceError('invalid_request')
+    const callerId = parseCallerId(body.callerId)
+    const expected = productionProfile(body.corpId, body.userId)
+    const entries = Object.entries((await this.state.readBindings()).bindings)
+    if (
+      entries.length !== this.bindings.size ||
+      entries.some(([key, entry]) => {
+        const current = this.bindings.get(key)
+        return (
+          !current ||
+          current.corpId !== entry.corpId ||
+          current.userId !== entry.userId ||
+          current.createdAt !== entry.createdAt ||
+          current.bindingId !== entry.bindingId
+        )
+      })
+    )
+      throw new ConnectionServiceError('service_unavailable')
+    const same = (entry: BindingEntry) => entry.corpId === expected.corpId && entry.userId === expected.userId
+    const own = this.bindings.get(callerId)
+    const identityMatch = !!own && same(own)
+    const duplicate = entries.some(([key, entry]) => key !== callerId && same(entry))
+    const result = { protocol: CONNECTOR_PROTOCOL, siteId, callerId, bound: !!own, identityMatch, duplicate }
+    if (!own || !identityMatch || duplicate) {
+      if (expectedRevision !== undefined) throw new ConnectionServiceError('identity_mismatch')
+      return { ...result, capability: own || duplicate ? 'blocked' : 'unbound', revision: null }
+    }
+    const session = this.session(callerId)
+    if (
+      typeof own.createdAt !== 'string' ||
+      !Number.isFinite(Date.parse(own.createdAt)) ||
+      (own.bindingId !== undefined && (typeof own.bindingId !== 'string' || !/^[a-f0-9-]{36}$/.test(own.bindingId))) ||
+      session.binding.corpId !== own.corpId ||
+      session.binding.userId !== own.userId ||
+      (this.config.transport === 'unix' &&
+        (!this.listeners.get(callerId)?.listening ||
+          this.listenerFiles.get(callerId) !== (await this.listenerIdentity(callerId))))
+    )
+      throw new ConnectionServiceError('service_unavailable')
+    const { stamp, capability } = await session.bindingSnapshot()
+    const revision = digest(
+      JSON.stringify([
+        CONNECTOR_PROTOCOL,
+        siteId,
+        callerId,
+        own.corpId,
+        own.userId,
+        own.createdAt,
+        own.bindingId,
+        stamp,
+        capability,
+      ]),
+    ).toString('hex')
+    if (expectedRevision !== undefined && !safeEqual(expectedRevision, revision))
+      throw new ConnectionServiceError('identity_mismatch')
+    return { ...result, capability, revision }
   }
   private async bindCaller(callerId: string, profile: { corpId: string; userId: string }): Promise<void> {
     const existing = this.bindings.get(callerId)
@@ -476,8 +574,8 @@ export class ConnectorServer {
       await previous.revoke()
       this.sessions.delete(callerId)
     }
-    await this.state.setBinding(callerId, profile)
-    this.bindings.set(callerId, { ...profile, createdAt: new Date().toISOString() })
+    const entry = await this.state.setBinding(callerId, profile)
+    this.bindings.set(callerId, entry)
     await this.addSession(callerId)
     if (this.config.transport === 'unix') {
       await this.closeListener(callerId)
@@ -488,6 +586,7 @@ export class ConnectorServer {
   }
   private async closeListener(callerId: string): Promise<void> {
     const server = this.listeners.get(callerId)
+    this.listenerFiles.delete(callerId)
     this.listeners.delete(callerId)
     if (server)
       await new Promise<void>((resolve) => {

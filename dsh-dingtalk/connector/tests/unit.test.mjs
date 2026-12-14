@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { createServer, request as httpRequest } from 'node:http'
 import { mkdtemp, readFile, rm, readdir, stat, writeFile, mkdir, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -434,6 +437,165 @@ async function startConnector(stateDir, extra = {}) {
   }
   throw last
 }
+test('admin verify-binding checks one site and exact mapping without DWS, provisioning or authorization', async () => {
+  const isolated = await temporary()
+  const site = { DSH_CONNECTOR_SITE_ID: 'test-site' }
+  const id = { callerId: 'seat-1', corpId: 'sample-corp', userId: 'sample-staff' }
+  const request = { ...id, siteId: site.DSH_CONNECTOR_SITE_ID }
+  const verify = '/admin/v1/bindings/verify'
+  let running = await startConnector(isolated.state)
+  const admin = (path, body) =>
+    post(running.port + 1, path, body, { 'x-dsh-connector-admin-token': running.server.adminTokenValue })
+  const snapshot = async () => {
+    const files = await readdir(isolated.state, { recursive: true })
+    return Promise.all(
+      files.sort().map(async (name) => {
+        const file = join(isolated.state, name)
+        const info = await stat(file)
+        return [name, info.mtimeMs, info.isFile() ? await readFile(file, 'utf8') : '']
+      }),
+    )
+  }
+  try {
+    assert.throws(() => parseConnectorConfig(baseEnv(isolated.state, { DSH_CONNECTOR_SITE_ID: '../test' })), /SITE_ID/)
+    assert.notEqual((await admin(verify, request)).status, 200, 'the server, not the client, declares the site')
+    await running.server.close()
+    running = await startConnector(isolated.state, site)
+    assert.notEqual((await post(running.port + 1, verify, request, {})).status, 200)
+    assert.notEqual((await admin(verify, { ...request, siteId: 'other-site' })).status, 200)
+    assert.notEqual((await admin(verify, { ...request, force: true })).status, 200)
+    const original = await snapshot()
+    assert.deepEqual((await admin(verify, request)).body.value, {
+      protocol: 1,
+      siteId: 'test-site',
+      callerId: 'seat-1',
+      bound: false,
+      identityMatch: false,
+      duplicate: false,
+      capability: 'unbound',
+      revision: null,
+    })
+    assert.deepEqual(await snapshot(), original)
+    assert.equal((await admin('/admin/v1/bindings', id)).status, 200)
+    const ready = await snapshot()
+    const before = (await admin(verify, request)).body.value
+    assert.match(before.revision, /^[a-f0-9]{64}$/)
+    assert.deepEqual(before, {
+      protocol: 1,
+      siteId: 'test-site',
+      callerId: 'seat-1',
+      bound: true,
+      identityMatch: true,
+      duplicate: false,
+      capability: 'unlinked',
+      revision: before.revision,
+    })
+    assert.deepEqual((await admin(verify, { ...request, expectedRevision: before.revision })).body.value, before)
+    const cli = fileURLToPath(new URL('../lib/main.mjs', import.meta.url))
+    const run = promisify(execFile)
+    const check = (extra = []) =>
+      run(
+        process.execPath,
+        [
+          cli,
+          'admin',
+          'verify-binding',
+          '--site',
+          request.siteId,
+          '--caller',
+          id.callerId,
+          '--corp',
+          id.corpId,
+          '--user',
+          id.userId,
+          ...extra,
+        ],
+        {
+          env: {
+            ...process.env,
+            ...baseEnv(isolated.state, { ...site, DSH_CONNECTOR_LOOPBACK_PORT: String(running.port) }),
+          },
+          timeout: 15000,
+        },
+      )
+    const answer = await check(['--revision', before.revision])
+    assert.deepEqual(JSON.parse(answer.stdout), { ok: true, value: before })
+    assert.doesNotMatch(answer.stdout, /sample-corp|sample-staff/)
+    await assert.rejects(check(['--revision']))
+    await assert.rejects(check(['--revision', 'a'.repeat(64)]))
+    await assert.rejects(check(['--caller', 'seat-2']))
+    const different = (await admin(verify, { ...request, userId: 'someone-else' })).body.value
+    assert.equal(different.bound, true)
+    assert.equal(different.identityMatch, false)
+    assert.equal(different.revision, null)
+    assert.deepEqual(await snapshot(), ready)
+    await running.server.close()
+    running = await startConnector(isolated.state, site)
+    assert.deepEqual((await admin(verify, request)).body.value, before)
+    const paths = await running.server.state.userPaths(id.callerId)
+    const privateToken = (await readFile(paths.capabilityToken, 'utf8')).trim()
+    assert.equal((await post(running.port, verify, request, { authorization: 'Bearer ' + privateToken })).status, 404)
+    await running.server.state.markRevocationPending(id.callerId)
+    assert.equal((await admin(verify, request)).body.value.capability, 'blocked')
+    await running.server.state.clearRevocationPending(id.callerId)
+    assert.equal((await admin('/admin/v1/revoke', { callerId: id.callerId })).status, 200)
+    const revoked = (await admin(verify, request)).body.value
+    assert.equal(revoked.capability, 'revoked')
+    assert.notEqual(revoked.revision, before.revision)
+    assert.notEqual((await admin(verify, { ...request, expectedRevision: before.revision })).status, 200)
+    await admin('/admin/v1/bindings', { ...id, callerId: 'seat-2' })
+    const duplicate = (await admin(verify, request)).body.value
+    assert.equal(duplicate.duplicate, true)
+    assert.equal(duplicate.revision, null)
+    assert.notEqual((await admin(verify, { ...request, expectedRevision: revoked.revision })).status, 200)
+    await admin('/admin/v1/bindings/remove', { callerId: 'seat-2' })
+    await admin('/admin/v1/bindings', { ...id, userId: 'someone-else' })
+    await admin('/admin/v1/bindings', id)
+    assert.notEqual(
+      (await admin(verify, { ...request, expectedRevision: revoked.revision })).status,
+      200,
+      'A → B → A must change the revision',
+    )
+    const file = running.server.state.bindingsPath
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    data.bindings[id.callerId].userId = 'inconsistent'
+    await writeFile(file, JSON.stringify(data))
+    assert.notEqual((await admin(verify, request)).status, 200, 'in-memory state cannot mask changed storage')
+  } finally {
+    await running.server.close()
+    await isolated.dispose()
+  }
+})
+test('verification reads a persisted grant without online refresh, and rejects new records until rechecked', async () => {
+  const isolated = await temporary()
+  const state = new ConnectorState(isolated.state)
+  let started
+  try {
+    const profile = { corpId: 'sample-corp', userId: 'sample-staff' }
+    const callerId = 'seat-7'
+    await state.init()
+    await state.setBinding(callerId, profile)
+    const { bindingFile } = await state.userPaths(callerId)
+    await writeFile(bindingFile, JSON.stringify({ version: 1, revoked: false, profile: 'sample-corp:sample-staff' }))
+    started = await startConnector(isolated.state, { DSH_CONNECTOR_SITE_ID: 'office' })
+    const verify = (options = {}) =>
+      post(
+        started.port + 1,
+        '/admin/v1/bindings/verify',
+        { callerId, ...profile, siteId: 'office', ...options },
+        { 'x-dsh-connector-admin-token': started.server.adminTokenValue },
+      )
+    const { capability, revision } = (await verify()).body.value
+    assert.equal(capability, 'authorized')
+    assert.match(revision, /^[a-f0-9]{64}$/)
+    await writeFile(bindingFile, JSON.stringify({ version: 1, revoked: true }))
+    assert.notEqual((await verify({ expectedRevision: revision })).status, 200)
+    assert.equal((await verify()).body.value.capability, 'blocked')
+  } finally {
+    await started?.server.close()
+    await isolated.dispose()
+  }
+})
 test('production binding accepts a real seat identity and ordinary DWS calls are not command_unavailable', async () => {
   const isolated = await temporary()
   const started = await startConnector(isolated.state, { DSH_CONNECTOR_TEST_IDENTITY: '1' })

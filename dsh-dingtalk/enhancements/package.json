@@ -7,7 +7,7 @@
   "license": "MIT",
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "0.2.1-rc.5"
+    "dsh": "0.3.0-rc.1"
   },
   "main": "./lib/host/index.js",
   "types": "./lib/host/index.d.ts",
@@ -65,7 +65,7 @@
     "docs/LINUX-DWS.md"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.5"
+    "@deepseek-ai/cordis": "~4.2.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -73,14 +73,14 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.5",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.1-rc.5",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.1",
     "@types/node": "22.20.0",
-    "@types/react": "18.3.12",
+    "@types/react": "19.3.3",
     "esbuild": "0.25.12",
     "playwright-core": "1.56.1",
-    "react": "18.3.1",
-    "react-dom": "18.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "6.0.3"
   },
   "scripts": {

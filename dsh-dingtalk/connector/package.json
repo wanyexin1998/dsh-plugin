@@ -1,6 +1,6 @@
 {
   "name": "@wanyexin1998/dsh-dingtalk-connector",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Standalone server-side DWS Connector for @wanyexin1998/dsh-dingtalk (Issue #24)",
   "type": "module",

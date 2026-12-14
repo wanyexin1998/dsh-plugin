@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -25,6 +25,7 @@ async function setup(t) {
     const instance = new NativeSchedules({
       state,
       authority: () => authority,
+      tracksSession: (session) => session === id,
       ownsSession: (session, origin) => session === id && origin.conversation === route,
       allowsAgent: (subject) => subject === agent,
       restore: async () => agent,
@@ -34,11 +35,13 @@ async function setup(t) {
       },
       send: async (binding, text) => {
         sent.push({ binding, text })
+        return { status: 'accepted', processQueryKey: 'local-receipt' }
       },
       log: () => {},
     })
     instance.install({
-      registerManagedDelivery: (name, handlers) => {
+      refreshDeliveryProviders() {},
+      registerDeliveryProvider: (name, handlers) => {
         adapter = { ...handlers, name }
         return () => {}
       },
@@ -51,10 +54,17 @@ async function setup(t) {
     assert.equal(adapter.select(agent), undefined)
     instance.claim(agent, input, 1)
     assert.equal(instance.creationTiming(agent), 'either')
+    const request = {
+      title: '订单',
+      prompt: '查订单',
+      timing: { kind: 'rrule', rrule: 'DTSTART;TZID=Asia/Shanghai:20991231T120000\nRRULE:FREQ=DAILY' },
+      target: { kind: 'session', sessionId: id },
+    }
     const task = {
-      sessionId: id,
-      record: { id: 'schedule-' + randomUUID() },
-      managed: { provider: adapter.name, payload: adapter.select(agent) },
+      target: request.target,
+      status: 'active',
+      record: { id: 'schedule-' + randomUUID(), ...request.timing, scheduledAt: first },
+      managed: { provider: adapter.name, ...adapter.select(agent, request) },
     }
     instance.event(id, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
     assert.equal(instance.creationTiming(agent), undefined)
@@ -83,7 +93,7 @@ const claim = async (fixture, manager, task, turn) => {
   const adapter = fixture.adapter()
   const input = { id: randomUUID(), source: { kind: 'schedule', managedProvider: adapter.name } }
   const agent = await adapter.resolve(task)
-  adapter.track(agent, task, first, input)
+  adapter.track(agent, task, { scheduledAt: first }, input)
   manager.claim(agent, input, turn)
   return { input, agent }
 }
@@ -118,11 +128,65 @@ test('a private native task survives restart and sends only the report from its 
   await restarted.drain()
   assert.deepEqual(f.sent, [{ binding: f.authority(), text: '定时任务结果\n' + report }])
   const replay = f.manager()
-  const repeated = await claim(f, replay, task, 3)
-  assert.equal(f.adapter().accepts(agent, repeated.input), false)
-  replay.event(agent.id, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
-  await replay.drain()
+  await assert.rejects(claim(f, replay, task, 3), /scheduled_duplicate/)
   assert.equal(f.sent.length, 1)
+})
+
+test('a delivered failure notice is distinct from model completion and is not sent twice', async (t) => {
+  const f = await setup(t)
+  const manager = f.manager()
+  const task = f.create(manager)
+  const { agent } = await claim(f, manager, task, 2)
+  const adapter = f.adapter()
+  for (const action of ['arm', 'manual', 'archive', 'cleanup', 'delete', 'edit'])
+    assert.throws(() => adapter.authorize(task, action), /scheduled_receipt_review_required/)
+  manager.event(agent.id, { type: 'turn/end', data: { turn: 2, reason: { kind: 'cancelled' } } })
+  await manager.drain()
+  const dir = join(f.state, 'schedule-receipts', 'dingtalk-native', task.record.id)
+  const [file] = (await readdir(dir)).filter((name) => name !== 'latest.json')
+  const run = JSON.parse(await readFile(join(dir, file), 'utf8'))
+  assert.equal(run.business, 'failed')
+  assert.deepEqual(run.channel, { status: 'accepted', processQueryKey: 'local-receipt' })
+  assert.equal(f.sent.length, 1)
+  const restarted = f.manager()
+  await assert.rejects(claim(f, restarted, task, 3), /scheduled_duplicate/)
+  assert.equal(f.sent.length, 1)
+})
+
+test('the same private transport message retains one request identity, despite a new inbox id', async (t) => {
+  const f = await setup(t)
+  const manager = f.manager(),
+    { agent } = f,
+    adapter = f.adapter()
+  const request = {
+    title: '提醒',
+    prompt: '查订单',
+    target: { kind: 'session', sessionId: agent.id },
+    timing: { kind: 'rrule', rrule: 'DTSTART;TZID=Asia/Shanghai:20991231T120000\nRRULE:FREQ=DAILY;COUNT=1' },
+  }
+  const selected = []
+  for (let number = 1; number <= 2; number++) {
+    const input = { id: randomUUID(), source: { kind: 'user' } }
+    manager.inboundMessage(agent, input.id, 'original-dm', f.state, f.authority(), '三分钟后只提醒一次', 'delivery-a')
+    manager.claim(agent, input, number)
+    assert.throws(
+      () => adapter.select(agent, { ...request, target: { kind: 'new' } }),
+      /im_schedule_original_session_required/,
+    )
+    assert.throws(
+      () =>
+        adapter.select(agent, {
+          ...request,
+          timing: { ...request.timing, rrule: request.timing.rrule.replace('COUNT=1', 'COUNT=2') },
+        }),
+      /im_schedule_once_required/,
+    )
+    const choice = adapter.select(agent, request)
+    assert.equal(choice.once, true)
+    selected.push(choice.requestId)
+    manager.event(agent.id, { type: 'turn/end', data: { turn: number, reason: { kind: 'completed' } } })
+  }
+  assert.equal(selected[0], selected[1])
 })
 
 test('mixed input, a different original chat, and a rebound device cannot inherit delivery', async (t) => {
@@ -160,7 +224,10 @@ test('timing comes from the verified input and ignores quotes and per-run wordin
     ['每两天检查一次订单', 'either'],
     ['每分钟运行一次', 'either'],
     ['每天早上 9 点查账，每次只发送一次', 'either'],
-    ['把「只执行一次」写进报告', 'either'],
+    ['把「只执行一次」写进报告', undefined],
+    ['不要创建每天提醒的任务', undefined],
+    ['三分钟后只提醒一次，不要每天提醒', 'once'],
+    ['每天统计订单，这次只执行一次', 'once'],
   ]
   for (const [index, [text, timing]] of inputs.entries()) {
     const input = { id: randomUUID(), source: { kind: 'user' } }

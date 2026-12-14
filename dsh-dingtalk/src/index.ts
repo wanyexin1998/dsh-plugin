@@ -6,8 +6,9 @@ import { ImTools, type ImToolFactory } from './im-tools.js'
 import { WorkspaceToolPolicy, type WorkspaceAuthority, type WorkspaceSessionOwner } from './workspace-tool-policy.js'
 import { EmployeeWorkspace, cellgentWorkspaceRoots, installEmployeeWorkspace } from './employee-workspace.js'
 import { EmployeeChannelTools, requestedPlan, visualizationOrigin } from './employee-channel-tools.js'
-import { EmployeeSchedules, type HostSchedule } from './scheduled-tasks.js'
-import { NativeSchedules, type NativeScheduleHost } from './native-schedules.js'
+import { EmployeeSchedules } from './scheduled-tasks.js'
+import { NativeSchedules } from './native-schedules.js'
+import type { HostSchedule, NativeScheduleHost } from './schedule-provider.js'
 import type { InboundMessage } from './stream.js'
 /**
  * dsh-dingtalk — DingTalk IM channel plugin for DeepSeek Harness.
@@ -254,14 +255,15 @@ async function startDigitalEmployee(
       return undefined
     }
   }
+  const bindings = new JsonStore<string>(path.join(stateDir, 'bindings.json'), log)
   const workspace = new WorkspaceLinker({
     cwd,
+    ownsHistory: (id) => bindings.contains(id),
     resolveRegistry: () => (ctx as any).get?.('workspaceRegistry'),
     resolvePersistence: () => (ctx as any).get?.('sessionPersistence'),
     log,
   })
   void workspace.start()
-  const bindings = new JsonStore<string>(path.join(stateDir, 'bindings.json'), log)
   const modelOverrides = new JsonStore<ModelOverride>(path.join(stateDir, 'models.json'), log)
   const workspaceOverrides = new JsonStore<string>(path.join(stateDir, 'workspaces.json'), log)
   const queue = new Queue(log)
@@ -537,8 +539,9 @@ async function startAccount(
       removeScheduledProvider?.()
       removeScheduledProvider = undefined
     }
-    if (nativeSchedules && nativeScheduleHost && workspaceAuthority()) {
-      removeNativeProvider ??= nativeSchedules.install(nativeScheduleHost)
+    if (nativeSchedules && nativeScheduleHost) {
+      if (removeNativeProvider) nativeScheduleHost.refreshDeliveryProviders()
+      else removeNativeProvider = nativeSchedules.install(nativeScheduleHost)
     } else {
       removeNativeProvider?.()
       removeNativeProvider = undefined
@@ -547,7 +550,7 @@ async function startAccount(
   if (config.scheduledTasks && !personal && relay instanceof RobotConnection && sharedRoots && employeeWorkspace) {
     ctx.inject(['schedule'], (host) => {
       const schedule = host.get('schedule') as HostSchedule | undefined
-      if (typeof schedule?.registerManagedDelivery !== 'function') {
+      if (typeof schedule?.registerDeliveryProvider !== 'function') {
         log('legacy scheduled tasks unavailable: compatible Host Schedule required')
         return
       }
@@ -627,16 +630,6 @@ async function startAccount(
       log('owner bound')
     }
   }
-
-  // DSH workspaces require explicit session membership in addition to cwd.
-  // The services start asynchronously after this plugin, so resolve lazily.
-  const workspace = new WorkspaceLinker({
-    cwd,
-    resolveRegistry: () => (ctx as any).get?.('workspaceRegistry'),
-    resolvePersistence: () => (ctx as any).get?.('sessionPersistence'),
-    log,
-  })
-  void workspace.start()
 
   // Host services are typed structurally (see host.ts); inject guarantees presence.
   const agents = (ctx as any).agents as HostAgentRegistry
@@ -741,6 +734,15 @@ async function startAccount(
           owners: new JsonStore<WorkspaceSessionOwner>(path.join(stateDir, 'workspace-session-owners.json'), log),
         })
       : undefined
+  const workspace = new WorkspaceLinker({
+    cwd,
+    resolveRegistry: () => (ctx as any).get?.('workspaceRegistry'),
+    resolvePersistence: () => (ctx as any).get?.('sessionPersistence'),
+    ownsHistory: (id, directory) =>
+      workspacePolicy ? workspacePolicy.ownsHistory(id, directory) : bindings.contains(id),
+    log,
+  })
+  void workspace.start()
   const files = new FileTransfer({
     accountId: account.id,
     outbound,
@@ -873,7 +875,8 @@ async function startAccount(
     onFollowup: (agent, msg, id, sessionCwd) => {
       if (!nativeSchedules || msg.conversationType !== 'direct' || !channelOwns(msg)) return
       const authority = incomingAuthority.get(msg)
-      if (authority) nativeSchedules.inboundMessage(agent, id, msg.conversationId, sessionCwd, authority, msg.text)
+      if (authority)
+        nativeSchedules.inboundMessage(agent, id, msg.conversationId, sessionCwd, authority, msg.text, msg.msgId)
     },
     extraContext: (msg) => {
       if (!nativeSchedules || !scheduleTimeZone || msg.conversationType !== 'direct' || !channelOwns(msg)) return
@@ -881,7 +884,7 @@ async function startAccount(
       const zone = scheduleTimeZone.resolvedOptions().timeZone
       return {
         type: 'text',
-        text: `[钉钉私聊时间] 当前 ${localTime}。用户未另行指定时，用 ${zone} 解释时间。用户明确要求定时执行时，可用 schedule_create，在指令中保留到点要做的事。只执行一次用 after_seconds 或 at。例如「3 分钟后提醒我，只提醒一次」用 after_seconds: 180。只有用户明确要求重复时，才用 every_seconds、daily、weekly 或 cron。`,
+        text: `[钉钉私聊时间] 当前 ${localTime}。用户未另行指定时，用 ${zone} 解释时间。用户明确要求定时执行时，可用 schedule_create，在指令中保留到点要做的事。填写 title、prompt、target: this_session 和 rrule。按本地时间计算将来起点，第一行 DTSTART;TZID=${zone}:YYYYMMDDTHHMMSS。只执行一次用第二行 RRULE:FREQ=DAILY;COUNT=1。例如「3 分钟后提醒我，只提醒一次」将当前时间加 3 分钟作为起点。只有用户明确要求重复时，才可使用重复规则。`,
       }
     },
     prepareTurn: async (agent, msg) => {
@@ -936,6 +939,7 @@ async function startAccount(
     const manager = new NativeSchedules({
       state: stateDir,
       authority: () => relay.enterpriseAuthority(),
+      tracksSession: (id) => workspacePolicy.tracksSession(id),
       ownsSession: (id, origin, binding) =>
         workspacePolicy.ownsSchedule(id, origin.conversation, origin.directory, binding),
       allowsAgent: (agent) => workspacePolicy.allowed(agent),
@@ -952,7 +956,11 @@ async function startAccount(
     })
     ctx.inject(['schedule'], (host) => {
       const schedule = host.get('schedule') as NativeScheduleHost | undefined
-      if (typeof schedule?.createForAgent !== 'function') {
+      if (
+        typeof schedule?.createFromAgent !== 'function' ||
+        typeof schedule.registerDeliveryProvider !== 'function' ||
+        typeof schedule.refreshDeliveryProviders !== 'function'
+      ) {
         log('native scheduled tasks unavailable: compatible Host Schedule required')
         return
       }

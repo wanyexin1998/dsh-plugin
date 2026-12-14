@@ -1,6 +1,6 @@
 /**
  * Narrow structural contracts for the DSH host services this plugin consumes.
- * 契约与公开发布的 DSH 0.2.0-rc.2 对齐。宿主 profile 提供实际服务，
+ * 服务按 DSH 0.3.0-rc.1 的运行时接口接入。宿主 profile 提供实际服务，
  * 连接器仅声明所需结构，保持独立构建。Agent 通过 setup 第二参数传入。
  */
 
@@ -154,12 +154,20 @@ export interface HostUserQuestionItem {
   readonly header?: string
   readonly options?: readonly HostUserQuestionOption[]
   readonly multiSelect?: boolean
-  readonly intent?: { readonly kind: 'plan-review'; readonly approve: string }
+  readonly intent?:
+    | { readonly kind: 'plan-review'; readonly approve: string; readonly callId?: string }
+    | {
+        readonly kind: 'approval'
+        readonly approve: string
+        readonly reject: string
+        readonly remember?: { readonly approve: string; readonly reject: string }
+      }
 }
 
 /** A scoped DSH request for human input. */
 export interface HostUserQuestionRequest {
   readonly questions: readonly HostUserQuestionItem[]
+  readonly wait?: { readonly callId: string; readonly timed?: boolean }
   readonly agent?: HostAgent
   readonly signal?: AbortSignal
 }

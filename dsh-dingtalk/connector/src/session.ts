@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
+import { access, stat, lstat } from 'node:fs/promises'
 import { parseDevicePrompt } from './device-prompt.js'
 import { ConnectionServiceError } from '../../enhancements/src/shared/models.js'
 import type {
@@ -80,6 +80,40 @@ export class UserSession {
   ) {}
   get profile(): string {
     return `${this.binding.corpId}:${this.binding.userId}`
+  }
+  /** Snapshot local authorization only. A live status query can refresh DWS credentials. */
+  async bindingSnapshot(): Promise<{ capability: 'authorized' | 'revoked' | 'unlinked' | 'blocked'; stamp: string }> {
+    const stamp = async () => {
+      try {
+        const info = await lstat(this.paths.bindingFile, { bigint: true })
+        if (!info.isFile()) throw new ConnectionServiceError('service_unavailable')
+        return [info.dev, info.ino, info.ctimeNs, info.mtimeNs].join(':')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'
+        throw error
+      }
+    }
+    const before = await stamp()
+    const durable = await this.store.read()
+    const pending = await this.state.hasRevocationPending(this.callerId)
+    if (before !== (await stamp()) || this.authorizing || this.closed)
+      throw new ConnectionServiceError('service_unavailable')
+    const current = this.record
+    if (
+      this.storageBlocked ||
+      this.mismatch ||
+      pending ||
+      durable.revocationPending ||
+      durable.verificationPending ||
+      current.verificationPending ||
+      current.revocationPending ||
+      durable.revoked !== current.revoked ||
+      current.profile !== durable.profile ||
+      (durable.profile !== undefined && durable.profile !== this.profile)
+    )
+      return { capability: 'blocked', stamp: before }
+    if (durable.revoked) return { capability: before === 'absent' ? 'unlinked' : 'revoked', stamp: before }
+    return { capability: this.backend && durable.profile === this.profile ? 'authorized' : 'blocked', stamp: before }
   }
   async init(): Promise<void> {
     if (!this.initialization)

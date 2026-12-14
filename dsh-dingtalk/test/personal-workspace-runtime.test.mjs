@@ -186,12 +186,21 @@ async function fixture(
   const inboxClaims = new Set()
   const providers = new Map()
   const schedule = {
-    async createForAgent(agent, request) {
-      assert.ok(providers.get('dingtalk-native')?.select(agent), 'creation needs a native private route')
+    refreshDeliveryProviders() {},
+    async createFromAgent(agent, request) {
+      assert.ok(
+        providers.get('dingtalk-native')?.select(agent, {
+          title: request.title,
+          prompt: request.prompt,
+          timing: { kind: 'rrule', rrule: request.rrule },
+          target: { kind: 'session', sessionId: agent.id },
+        }),
+        'creation needs a native private route',
+      )
       executed.push('schedule_create')
       return request
     },
-    registerManagedDelivery(name, provider) {
+    registerDeliveryProvider(name, provider) {
       providers.set(name, provider)
       return () => providers.delete(name)
     },
@@ -412,7 +421,7 @@ async function fixture(
               if (schedules)
                 ctx.tools.register({
                   name: 'schedule_create',
-                  execute: (args, exec) => schedule.createForAgent(exec.agent, args),
+                  execute: (args, exec) => schedule.createFromAgent(exec.agent, args),
                 })
               for (const name of ['read', 'write', 'bash', 'todo_write', 'get_goal', 'exit_plan_mode', 'present'])
                 ctx.tools.register({
@@ -502,7 +511,7 @@ async function fixture(
 
 test('retired chat commands cannot start a model turn and confirmed one-time requests cannot create recurring tasks', async (t) => {
   const h = await fixture(t, { enterprise: true, schedules: true })
-  assert.equal(typeof h.providers.get('dingtalk-private'), 'function', 'existing tasks keep their delivery provider')
+  assert.equal(h.providers.get('dingtalk-private')?.kind, 'direct', 'existing tasks keep their delivery provider')
   await h.send('/dt-task remind daily 09:00 订单')
   assert.match(h.connection.operations.at(-1).value.text, /旧定时任务命令已停用/)
   assert.equal(h.followups.length, 0)
@@ -516,17 +525,42 @@ test('retired chat commands cannot start a model turn and confirmed one-time req
     await h.send(text)
     await waitUntil(() => h.followups.length === index + 1)
     const { agent, message } = h.followups.at(-1)
-    assert.match(message.content.at(-1).text, /只执行一次用 after_seconds 或 at/)
-    for (const wrong of [{ every_seconds: seconds }, { daily: {} }, { weekly: {} }, { cron: {} }])
-      await assert.rejects(agent.invoke('schedule_create', wrong), /im_schedule_once_required.*after_seconds 或 at/)
+    assert.match(message.content.at(-1).text, /RRULE:FREQ=DAILY;COUNT=1/)
+    const once = {
+      title: '订单',
+      prompt: '核对订单',
+      target: 'this_session',
+      rrule: 'DTSTART;TZID=Asia/Shanghai:20991231T120000\nRRULE:FREQ=DAILY;COUNT=1',
+    }
+    for (const wrong of [
+      { after_seconds: seconds },
+      { daily: {} },
+      { weekly: {} },
+      { cron: {} },
+      { ...once, title: '' },
+      { ...once, prompt: ' ' },
+      { ...once, rrule: 'DTSTART:20991231T120000\nRRULE:FREQ=DAILY;COUNT=1' },
+    ])
+      await assert.rejects(agent.invoke('schedule_create', wrong), /im_schedule_invalid/)
+    for (const rrule of [once.rrule.replace('COUNT=1', 'COUNT=2'), once.rrule.replace(';COUNT=1', '')])
+      await assert.rejects(agent.invoke('schedule_create', { ...once, rrule }), /im_schedule_once_required/)
+    for (const target of ['new_once', 'new'])
+      await assert.rejects(
+        agent.invoke('schedule_create', { ...once, target }),
+        /im_schedule_original_session_required/,
+      )
     assert.equal(h.executed.length, index, 'rejected model calls cannot write a task')
-    assert.deepEqual(await agent.invoke('schedule_create', { after_seconds: seconds }), { after_seconds: seconds })
+    assert.deepEqual(await agent.invoke('schedule_create', once), once)
   }
   await h.send('每 3 分钟检查一次订单')
   await waitUntil(() => h.followups.length === 3)
-  assert.deepEqual(await h.followups.at(-1).agent.invoke('schedule_create', { every_seconds: 180 }), {
-    every_seconds: 180,
-  })
+  const recurring = {
+    title: '查订单',
+    prompt: '核对订单',
+    target: 'this_session',
+    rrule: 'DTSTART;TZID=Asia/Shanghai:20991231T120000\nRRULE:FREQ=MINUTELY;INTERVAL=3',
+  }
+  assert.deepEqual(await h.followups.at(-1).agent.invoke('schedule_create', recurring), recurring)
 })
 
 test('enterprise public apply creates a workbook only in its employee workspace and rejects foreign routes and cwd', async (t) => {

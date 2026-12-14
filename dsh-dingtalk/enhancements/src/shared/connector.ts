@@ -16,6 +16,7 @@ export const CONNECTOR_ROUTES = Object.freeze({
   adminHealth: '/admin/v1/health',
   adminBindTestIdentity: '/admin/v1/test-identity',
   adminBindIdentity: '/admin/v1/bindings',
+  adminVerifyBinding: '/admin/v1/bindings/verify',
   adminRemoveBinding: '/admin/v1/bindings/remove',
   adminRevoke: '/admin/v1/revoke',
   adminCallers: '/admin/v1/callers',

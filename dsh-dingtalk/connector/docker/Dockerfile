@@ -41,7 +41,7 @@ FROM ${NODE_IMAGE} AS runtime
 ARG DWS_VERSION
 LABEL org.opencontainers.image.title="dsh-dingtalk-connector" \
       org.opencontainers.image.description="Standalone server-side DWS Connector for @wanyexin1998/dsh-dingtalk" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="0.2.0" \
       org.opencontainers.image.dws.version="${DWS_VERSION}"
 RUN groupadd --gid 10001 connector \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin connector

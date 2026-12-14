@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EmployeeSchedules } from '../lib/scheduled-tasks.js'
@@ -17,7 +17,7 @@ test('the same privately approved schedule survives restart and routes once to i
   const directory = await stat(dir, { bigint: true })
   const first = '2099-12-31T04:00:00.000Z'
   const task = {
-    sessionId: 'one-session',
+    target: { kind: 'session', sessionId: 'one-session' },
     record: { id: 'schedule-70eb44c4-dea5-4774-a52a-877d6cb37a90', scheduledAt: first },
     managed: {
       provider: 'dingtalk-private',
@@ -32,9 +32,10 @@ test('the same privately approved schedule survives restart and routes once to i
     status: 'active',
   }
   const schedule = {
-    registerManagedDelivery: (name, run) => {
+    registerDeliveryProvider: (name, run) => {
       assert.equal(name, 'dingtalk-private')
-      trigger = run
+      assert.equal(run.kind, 'direct')
+      trigger = (task, scheduledAt) => run.deliver(task, { scheduledAt })
       return () => {
         trigger = undefined
       }
@@ -49,20 +50,26 @@ test('the same privately approved schedule survives restart and routes once to i
     new EmployeeSchedules(schedule, new EmployeeWorkspace([dir]), dir, () => current, send, undefined)
   const one = manager()
   const close = one.install()
-  await trigger(task, first)
+  await assert.rejects(trigger(task, first), /scheduled_delivery_unconfirmed/)
   assert.equal(delivered.length, 1)
   assert.deepEqual(delivered[0], [current.identity, '定时提醒\n核对测试'])
   const receipt = join(dir, 'scheduled', task.record.id + '.json')
   assert.deepEqual(JSON.parse(await readFile(receipt, 'utf8')), { scheduledAt: first, phase: 'unknown' })
   close()
   manager().install()
-  await trigger(task, first)
+  await assert.rejects(trigger(task, first), /scheduled_receipt_review_required/)
   assert.equal(delivered.length, 1)
   current = { ...current, bindingId: 'replacement' }
   const next = '2100-01-01T04:00:00.000Z'
-  await trigger(task, next)
+  await assert.rejects(trigger(task, next), /scheduled_authorization_changed/)
   assert.equal(delivered.length, 1)
-  assert.deepEqual(JSON.parse(await readFile(receipt, 'utf8')), { scheduledAt: next, phase: 'blocked' })
+  assert.deepEqual(JSON.parse(await readFile(receipt, 'utf8')), { scheduledAt: first, phase: 'unknown' })
+  const ledger = join(dir, 'schedule-receipts', 'dingtalk-private', task.record.id)
+  const artifacts = (await readdir(ledger)).filter((name) => name !== 'latest.json')
+  assert.equal(artifacts.length, 1)
+  const run = JSON.parse(await readFile(join(ledger, artifacts[0]), 'utf8'))
+  assert.equal(run.channel.status, 'unknown')
+  assert.equal(run.business, 'completed')
 })
 
 test('report paths reject hidden files, parent components, and invalid extensions', () => {

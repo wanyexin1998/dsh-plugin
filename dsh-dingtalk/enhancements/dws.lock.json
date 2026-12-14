@@ -109,6 +109,8 @@
     "note": "Release integrity and local fixtures do not establish enterprise OAuth, permissions, or DSH browser compatibility."
   },
   "dsh": {
+    "apiTargetVersion": "0.3.0-rc.1",
+    "baseline": "The following G0 artifacts describe the previously tested published API only. Regenerate with probe-dsh before claiming RC1 browser support.",
     "apiTestedVersion": "0.2.1-rc.5",
     "package": "@deepseek-ai/dsh",
     "publishedTarball": "https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.2.1-rc.5.tgz",
