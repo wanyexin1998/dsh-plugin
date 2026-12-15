@@ -10,7 +10,7 @@ import { createUIRpc } from '../lib/host/ui-rpc.js';
 const f = await fixture({ automatic: true });
 const routes = new Map();
 const peer = { id: 'browser', principal: { kind: 'owner' } };
-const cleanup = createUIRpc({ browserPeer: peer, admit: () => ({ peer }), fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } }, f.managed, f.service);
+const cleanup = createUIRpc({ browserPeer: peer, fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } }, f.managed, f.service);
 const browserErrors = [], checks = [];
 const source = `import React from 'react';import{createRoot}from'react-dom/client';import{ConnectionSection,ToolView,AuthorizationTail}from'./lib/client/index.js';import{ConnectionStore}from'./lib/client/store.js';
 const store=new ConnectionStore({rpc:{async call(channel,endpoint,payload,signal){return fetch('/rpc',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({endpoint,payload}),signal}).then(r=>r.json())}}});
@@ -25,7 +25,7 @@ const server = createServer(async (req, res) => {
   if (req.url === '/rpc' && req.method === 'POST') {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const { endpoint, payload } = JSON.parse(raw);
-    const reply = await routes.get(`/api/${endpoint}`).fetch(new Request(`http://127.0.0.1/api/${endpoint}`, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'browser-test', method: endpoint, payload }) }));
+    const reply = await routes.get(`/api/${endpoint}`).fetch(new Request(`http://127.0.0.1/api/${endpoint}`, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'browser-test', method: endpoint, payload }) }), peer);
     const { result } = await reply.json();
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result)); return;
   }

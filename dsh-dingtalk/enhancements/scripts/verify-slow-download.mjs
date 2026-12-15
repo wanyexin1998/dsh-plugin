@@ -25,13 +25,13 @@ await new Promise(r => server.listen(0, '127.0.0.1', r));
 globalThis.fetch = (input, init) => fetchOriginal(input === url ? `http://127.0.0.1:${server.address().port}/component` : input, init);
 const f = await fixture({ automatic: true, nativeDownload: true });
 const peer = { id: 'synthetic-browser', principal: { kind: 'owner' } }, routes = new Map();
-const cleanup = createUIRpc({ browserPeer: peer, admit: () => ({ peer }), fetch: { register(route) { routes.set(route.path, route); return () => {}; } } }, f.managed, f.service);
+const cleanup = createUIRpc({ browserPeer: peer, fetch: { register(route) { routes.set(route.path, route); return () => {}; } } }, f.managed, f.service);
 const cache = new Map();
 globalThis.window = { addEventListener() {}, removeEventListener() {}, location: { origin: 'dsh-app://app', pathname: '/', search: '', hash: '' }, open() { return { location: {}, closed: false, close() { this.closed = true; } }; } };
 globalThis.sessionStorage = { getItem: key => cache.get(key), setItem: (key, value) => cache.set(key, value) };
 globalThis.BroadcastChannel = undefined;
 const connection = { rpc: { async call(_channel, endpoint, payload, signal) {
-  const response = await routes.get(`/api/${endpoint}`).fetch(new Request(`http://127.0.0.1/api/${endpoint}`, { method: 'POST', signal, body: JSON.stringify({ type: 'client-request', rpcId: 'slow-download', method: endpoint, payload }) }));
+  const response = await routes.get(`/api/${endpoint}`).fetch(new Request(`http://127.0.0.1/api/${endpoint}`, { method: 'POST', signal, body: JSON.stringify({ type: 'client-request', rpcId: 'slow-download', method: endpoint, payload }) }), peer);
   return (await response.json()).result;
 } } };
 let store = new ConnectionStore(connection);

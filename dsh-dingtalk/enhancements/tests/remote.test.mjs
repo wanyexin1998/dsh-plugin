@@ -274,12 +274,12 @@ function deferred() { let resolve; const promise = new Promise(done => { resolve
 function uiHarness(connection, serviceOverrides = {}) {
   const owner = { id: 'browser', principal: { kind: 'owner' } };
   const routes = new Map();
-  const host = { browserPeer: owner, admit: () => ({ peer: owner }), fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } };
+  const host = { browserPeer: owner, fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } };
   const service = { status: async () => ({ state: 'unlinked' }), beginAuthorization: async () => ({ transactionId: 'tx' }), getAuthorizationStatus: async () => ({ state: 'authorizing' }), disconnect: async () => ({ disconnected: true }), ...serviceOverrides };
   const cleanup = createUIRpc(host, connection, service);
   const call = async (method, payload) => {
     const route = routes.get('/api/dsh-dingtalk/' + method);
-    const response = await route.fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/' + method, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'dsh-dingtalk/' + method, payload }) }));
+    const response = await route.fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/' + method, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'dsh-dingtalk/' + method, payload }) }), owner);
     return (await response.json()).result;
   };
   return { call, cleanup };

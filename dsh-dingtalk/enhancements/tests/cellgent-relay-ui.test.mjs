@@ -28,7 +28,6 @@ test('relay UI registers status and connect without providing an identity', asyn
   const owner = { id: 'browser', principal: { kind: 'owner' } };
   const connection = {
     browserPeer: owner,
-    admit: () => ({ peer: owner }),
     fetch: { register(route) { routes.set(route.path, route); return async () => {}; } },
   };
   const relay = {
@@ -55,7 +54,7 @@ test('relay UI registers status and connect without providing an identity', asyn
       const response = await routes.get(`/api/dsh-dingtalk/${method}`).fetch(new Request(`http://127.0.0.1/api/dsh-dingtalk/${method}`, {
         method: 'POST',
         body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', method: `dsh-dingtalk/${method}`, payload }),
-      }));
+      }), owner);
       return (await response.json()).result;
     };
     assert.equal((await call('bootstrap', { context: { origin: 'https://evil.example', returnPath: '/settings' } })).ok, false);

@@ -5,13 +5,12 @@ import { browserContext } from './oauth.js';
 import type { BrowserContext } from './oauth.js';
 import type { ManagedConnection } from './managed-connection.js';
 
-interface BrowserSession { peer: string; grant?: AbortSignal; context: BrowserContext; expires: number; confirmation?: { token: string; revision: number; expires: number } }
+interface BrowserSession { peer: string; login?: AbortSignal; grant?: AbortSignal; context: BrowserContext; expires: number; confirmation?: { token: string; revision: number; expires: number } }
 interface Peer { id: string; signal?: AbortSignal; principal: { kind: string } }
 interface RpcResult { ok: boolean; value?: unknown; error?: { code: string; message: string; details: object } }
 export interface HostConnection {
   browserPeer: Peer;
-  admit(request: Request): { peer: Peer } | { rejection: number };
-  fetch: { register(route: { path: string; methods: readonly ['POST']; requestBody: 'buffered'; fetch(request: Request): Promise<Response> }): () => Promise<void> };
+  fetch: { register(route: { path: string; methods: readonly ['POST']; requestBody: 'buffered'; fetch(request: Request, peer: Peer): Promise<Response> }): () => Promise<void> };
 }
 const token = () => randomBytes(32).toString('base64url');
 function request(value: unknown, keys: string[]): Record<string, unknown> {
@@ -36,13 +35,14 @@ export function browserAuthority(scope: { get(name: string): unknown }, connecti
 export function createUIRpc(connection: HostConnection, managed: ManagedConnection, service: DingtalkConnectionService,
   relay: () => RelayControl | undefined = () => undefined, authorize?: AuthorizeBrowser) {
   const sessions = new Map<string, BrowserSession>();
+  const lifetime = new AbortController();
   const handle = async (endpoint: string, input: unknown, signal: AbortSignal, peer: Peer): Promise<RpcResult> => {
     try {
       // Even an API owner Peer is not the browser carrier. No identity in JSON can widen this.
       if (peer.principal.kind !== 'owner' || signal.aborted || peer.signal?.aborted) throw new ConnectionServiceError('invalid_request');
       const grant = authorize?.(peer);
       if (authorize ? !grant || grant.aborted : peer.id !== connection.browserPeer.id) throw new ConnectionServiceError('invalid_request');
-      if (grant) signal = AbortSignal.any([signal, grant, ...(peer.signal ? [peer.signal] : [])]);
+      signal = AbortSignal.any([signal, lifetime.signal, ...(grant ? [grant] : []), ...(peer.signal ? [peer.signal] : [])]);
       const authorized = () => !signal.aborted && (!authorize || authorize(peer) === grant);
       const method = endpoint;
       if (method === 'bootstrap') {
@@ -50,24 +50,26 @@ export function createUIRpc(connection: HostConnection, managed: ManagedConnecti
         // The backend owns origin policy: local keeps loopback/desktop rules, connector mode uses
         // its exact trusted HTTPS origins. Never widen the local validator.
         const context = managed.context ? managed.context(data.context) : browserContext(data.context);
-        for (const [id, session] of sessions) if (session.grant?.aborted || session.expires < Date.now()) sessions.delete(id);
+        const callbackOrigin = managed.callbackOriginReady ? await managed.callbackOriginReady() : managed.callbackOrigin;
+        if (!authorized()) throw new ConnectionServiceError('invalid_auth_state');
+        for (const [id, session] of sessions) if (session.login?.aborted || session.grant?.aborted || session.expires <= Date.now()) sessions.delete(id);
         let id = typeof data.browserId === 'string' ? data.browserId : '';
         const current = sessions.get(id);
         if (!current || current.grant !== grant || current.peer !== peer.id || current.context.origin !== context.origin) {
           if (sessions.size >= 64) throw new ConnectionServiceError('queue_full');
           id = token();
         }
-        sessions.set(id, { peer: peer.id, ...(grant && { grant }), context, expires: Date.now() + 8 * 3600000 });
-        const callbackOrigin = managed.callbackOriginReady ? await managed.callbackOriginReady() : managed.callbackOrigin;
-        if (!authorized()) throw new ConnectionServiceError('invalid_auth_state');
+        sessions.set(id, { peer: peer.id, ...(peer.signal && { login: peer.signal }), ...(grant && { grant }), context, expires: Date.now() + 8 * 3600000 });
         return { ok: true, value: { browserId: id, callbackOrigin: callbackOrigin ?? null } };
       }
       const keys = method === 'relay-configure' ? ['browserId', 'clientId', 'clientSecret'] : method === 'relay-connect' ? ['browserId', 'url'] : method === 'begin' ? ['browserId', 'context'] : method === 'transaction' || method === 'cancel' ? ['browserId', 'transactionId'] : method === 'disconnect-confirm' ? ['browserId', 'confirmation'] : ['browserId'];
       const data = request(input, keys);
       const id = typeof data.browserId === 'string' ? data.browserId : '';
       const browser = sessions.get(id);
-      if (!browser || browser.grant !== grant || browser.peer !== peer.id || browser.expires < Date.now()) throw new ConnectionServiceError('invalid_auth_state');
+      if (!browser || browser.grant !== grant || browser.peer !== peer.id || browser.expires <= Date.now()) throw new ConnectionServiceError('invalid_auth_state');
+      const current = () => sessions.get(id) === browser && browser.expires > Date.now() && authorized();
       return await managed.ui(id, browser.context, async () => {
+        if (!current()) throw new ConnectionServiceError('invalid_auth_state');
         let value: unknown;
         switch (method) {
           case 'callback-origin': {
@@ -103,12 +105,12 @@ export function createUIRpc(connection: HostConnection, managed: ManagedConnecti
           case 'disconnect-confirm': {
             const confirmation = browser.confirmation;
             delete browser.confirmation;
-            if (!confirmation || confirmation.token !== data.confirmation || confirmation.expires < Date.now() || confirmation.revision !== managed.revision()) throw new ConnectionServiceError('invalid_auth_state');
+            if (!confirmation || confirmation.token !== data.confirmation || confirmation.expires <= Date.now() || confirmation.revision !== managed.revision()) throw new ConnectionServiceError('invalid_auth_state');
             value = await service.disconnect(); break;
           }
           default: throw new ConnectionServiceError('invalid_request');
         }
-        if (!authorized()) throw new ConnectionServiceError('invalid_auth_state');
+        if (!current()) throw new ConnectionServiceError('invalid_auth_state');
         return { ok: true, value };
       });
     } catch (error) {
@@ -118,20 +120,18 @@ export function createUIRpc(connection: HostConnection, managed: ManagedConnecti
     }
   };
   // Public exact routes coexist with the native Gateway's single /api interceptor.
-  // DSH applies authenticated admission/body limits first; re-read the actual Peer
-  // because an owner API credential is deliberately not a human browser carrier.
+  // RC1 supplies the authenticated Peer. Browser authority also requires the live login.
   const methods = ['bootstrap', 'callback-origin', 'status', 'prepare-start', 'prepare-status', 'prepare-cancel', 'begin', 'transaction', 'cancel', 'disconnect-preview', 'disconnect-confirm', 'relay-status', 'relay-connect', 'relay-disconnect', 'relay-configure', 'relay-stop'];
   const registrations = methods.map(method => connection.fetch.register({
     path: `/api/dsh-dingtalk/${method}`, methods: ['POST'], requestBody: 'buffered',
-    async fetch(request) {
-      const admission = connection.admit(request);
-      if ('rejection' in admission) return new Response(null, { status: admission.rejection });
+    async fetch(request, peer) {
+      if (!peer) return new Response(null, { status: 401 });
       let envelope: { type?: unknown; rpcId?: unknown; method?: unknown; payload?: unknown };
       try { const body = await request.text(); if (Buffer.byteLength(body, 'utf8') > 16384) return new Response(null, { status: 413 }); envelope = JSON.parse(body); } catch { return new Response(null, { status: 400 }); }
       if (!envelope || envelope.type !== 'client-request' || typeof envelope.rpcId !== 'string' || !/^[A-Za-z0-9._~-]{1,128}$/.test(envelope.rpcId) || envelope.method !== `dsh-dingtalk/${method}` || Object.keys(envelope).some(key => !['type', 'rpcId', 'method', 'payload'].includes(key))) return new Response(null, { status: 400 });
-      const result = await handle(method, envelope.payload, request.signal, admission.peer);
+      const result = await handle(method, envelope.payload, request.signal, peer);
       return Response.json({ type: 'server-response', rpcId: envelope.rpcId, result }, { headers: { 'Cache-Control': 'no-store' } });
     },
   }));
-  return async () => { sessions.clear(); await Promise.all(registrations.map(dispose => dispose())); };
+  return async () => { lifetime.abort(); sessions.clear(); await Promise.all(registrations.map(dispose => dispose())); };
 }

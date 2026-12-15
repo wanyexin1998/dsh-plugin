@@ -10,19 +10,19 @@ test('a managed login uses its own Peer and loses its settings capability when t
   const placeholder = { ...browser, id: 'placeholder' };
   const api = { ...browser, id: 'owner-api' };
   let peer = browser;
-  const connection = { browserPeer: placeholder, admit: () => ({ peer }), fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } };
+  const connection = { browserPeer: placeholder, admit() { assert.fail('only the Host admits the request'); }, fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } };
   const authority = browserAuthority({ get: key => key === 'cellgentAccess' ? { browser: candidate => candidate === browser ? grant : undefined } : undefined }, connection, true);
   const cleanup = createUIRpc(connection, { ui: async (_id, _context, action) => action() },
     { status: async () => ({ state: 'unlinked' }) }, undefined, authority);
   const call = async (method, payload) => {
     const response = await routes.get('/api/dsh-dingtalk/' + method).fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/' + method, {
       method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: 'dsh-dingtalk/' + method, payload }),
-    }));
+    }), peer);
     return (await response.json()).result;
   };
   try {
     const context = { origin: 'http://127.0.0.1:3000', returnPath: '/session/test' };
-    for (peer of [placeholder, api]) assert.equal((await call('bootstrap', { context })).ok, false);
+    for (peer of [placeholder, api, { ...browser }]) assert.equal((await call('bootstrap', { context })).ok, false);
     peer = browser;
     const { browserId } = (await call('bootstrap', { context })).value;
     assert.equal((await call('status', { browserId })).ok, true);
@@ -36,14 +36,57 @@ test('a managed login uses its own Peer and loses its settings capability when t
     assert.equal(browserAuthority({ get: () => undefined }, connection, true)(placeholder), undefined);
   } finally { await cleanup(); }
 });
+test('revocation and session expiry reject queued relay changes and suppress stale status results', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const routes = new Map();
+  const login = new AbortController();
+  const browser = { id: 'login', principal: { kind: 'owner' }, signal: login.signal };
+  const connection = { browserPeer: browser, fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } };
+  let grant = new AbortController();
+  let beforeAction, statusSignal;
+  let changes = 0;
+  const cleanup = createUIRpc(connection, {
+    async ui(_id, _context, action) { await beforeAction?.(); return action(); },
+  }, {
+    async status({ signal }) { statusSignal = signal; login.abort(); return { state: 'connected' }; },
+  }, () => ({ async connect() { changes++; } }), () => grant.signal);
+  const call = async (method, payload) => {
+    const response = await routes.get('/api/dsh-dingtalk/' + method).fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/' + method, {
+      method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test', method: 'dsh-dingtalk/' + method, payload }),
+    }), browser);
+    return (await response.json()).result;
+  };
+  const bootstrap = async () => (await call('bootstrap', { context: { origin: 'http://127.0.0.1:3000', returnPath: '/' } })).value.browserId;
+  try {
+    let browserId = await bootstrap();
+    beforeAction = () => grant.abort();
+    assert.equal((await call('relay-connect', { browserId })).error.code, 'invalid_auth_state');
+    grant = new AbortController();
+    browserId = await bootstrap();
+    beforeAction = () => { grant = new AbortController(); };
+    assert.equal((await call('relay-connect', { browserId })).error.code, 'invalid_auth_state');
+    browserId = await bootstrap();
+    beforeAction = () => t.mock.timers.tick(8 * 3600000);
+    assert.equal((await call('relay-connect', { browserId })).error.code, 'invalid_auth_state');
+    assert.equal(changes, 0);
+    beforeAction = undefined;
+    assert.equal((await call('relay-status', { browserId })).error.code, 'invalid_auth_state');
+    browserId = await bootstrap();
+    const stale = await call('status', { browserId });
+    assert.equal(stale.error.code, 'invalid_auth_state');
+    assert.equal(stale.value, undefined);
+    assert.equal(statusSignal.aborted, true);
+    assert.equal((await call('bootstrap', { context: { origin: 'http://127.0.0.1:3000', returnPath: '/' } })).ok, false);
+  } finally { await cleanup(); }
+});
 for (const origin of ['http://127.0.0.1:3000', 'dsh-app://app']) test(`UI carrier/owner/capability and single-use revoke confirmation: ${origin}`, async () => {
   let epoch = 0, disconnected = 0, disposed = 0;
   const owner = { id: 'browser', principal: { kind: 'owner' } };
-  const routes = new Map(); let admitted = owner;
-  const connection = { browserPeer: owner, admit: () => ({ peer: admitted }), fetch: { register(route) { assert.equal(route.requestBody, 'buffered'); routes.set(route.path, route); return async () => { disposed++; }; } } };
+  const routes = new Map();
+  const connection = { browserPeer: owner, fetch: { register(route) { assert.equal(route.requestBody, 'buffered'); routes.set(route.path, route); return async () => { disposed++; }; } } };
   const service = { status: async () => ({ state: 'unlinked' }), beginAuthorization: async () => ({ transactionId: 'tx' }), getAuthorizationStatus: async () => ({ state: 'authorizing' }), disconnect: async () => { disconnected++; return { disconnected: true }; } };
   const cleanup = createUIRpc(connection, { ui: async (_id, _context, action) => action(), prepareStart: () => ({ state: 'running', progress: { phase: 'download', received: 20, total: 100 } }), prepareStatus: () => ({ state: 'ready' }), prepareCancel: async () => ({ state: 'cancelled' }), cancel: () => ({ state: 'user_cancelled' }), revision: () => epoch, callbackOrigin: 'http://127.0.0.1:5000' }, service);
-  const call = async (method, payload, peer = owner) => { admitted = peer; const response = await routes.get(`/api/dsh-dingtalk/${method}`).fetch(new Request(`http://127.0.0.1/api/dsh-dingtalk/${method}`, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: `dsh-dingtalk/${method}`, payload }) })); return (await response.json()).result; };
+  const call = async (method, payload, peer = owner) => { const response = await routes.get(`/api/dsh-dingtalk/${method}`).fetch(new Request(`http://127.0.0.1/api/dsh-dingtalk/${method}`, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test-rpc', method: `dsh-dingtalk/${method}`, payload }) }), peer); return (await response.json()).result; };
   const context = { origin, returnPath: '/session/test' };
   try {
     assert.equal((await call('bootstrap', { context }, { id: 'api-owner', principal: { kind: 'owner' } })).ok, false);
@@ -60,13 +103,11 @@ for (const origin of ['http://127.0.0.1:3000', 'dsh-app://app']) test(`UI carrie
       assert.equal((await call(method, { browserId })).ok, true);
     }
     const statusRoute = routes.get('/api/dsh-dingtalk/status');
-    const invalidEnvelope = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/status', { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test', method: 'different', payload: { browserId } }) }));
+    const invalidEnvelope = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/status', { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test', method: 'different', payload: { browserId } }) }), owner);
     assert.equal(invalidEnvelope.status, 400);
-    const oversized = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/status', { method: 'POST', body: 'x'.repeat(17000) }));
+    const oversized = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/status', { method: 'POST', body: 'x'.repeat(17000) }), owner);
     assert.equal(oversized.status, 413);
-    const admit = connection.admit; connection.admit = () => ({ rejection: 401 });
     assert.equal((await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-dingtalk/status', { method: 'POST' }))).status, 401);
-    connection.admit = admit;
     const stale = (await call('disconnect-preview', { browserId })).value.confirmation;
     epoch++;
     assert.equal((await call('disconnect-confirm', { browserId, confirmation: stale })).ok, false);
