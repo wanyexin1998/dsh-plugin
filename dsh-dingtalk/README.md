@@ -274,6 +274,8 @@ DWS integration is disabled by default. Enable it from setup to mount the bundle
 
 ## Development
 
+The Host validates the backend mode. The Web client mounts connection settings without reading the Host plugin configuration.
+
 ```bash
 pnpm install
 pnpm run ci

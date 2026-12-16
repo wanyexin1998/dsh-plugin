@@ -333,3 +333,5 @@ fix(stream): reconnect after heartbeat timeout
 ## 许可证和来源
 
 MIT。参见 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+服务端校验连接模式，浏览器直接挂载钉钉连接设置。

@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PromptRegistry } from '../lib/client/prompts.js';
 import { ConnectionStore } from '../lib/client/store.js';
+import { apply } from '../lib/client/index.js';
+
+test('RC.1 browser configuration does not prevent the connection section from mounting', t => {
+  browser(t);
+  const registrations = [];
+  const cleanups = disposals.get(t);
+  const ctx = {
+    connection: {},
+    locale: { getSnapshot: () => ({ active: 'zh' }) },
+    effect: create => { cleanups.push(create()); },
+    slots: {
+      inject: (_name, mount) => { mount(); },
+      register: slot => {
+        registrations.push(slot);
+        return () => {};
+      },
+    },
+  };
+  const rc1BrowserConfig = new Proxy({}, { get: () => ({ get: () => undefined }) });
+  apply(ctx, rc1BrowserConfig);
+  assert.ok(registrations.some(slot => slot.name === 'settings.section' && slot.id === 'dsh-dingtalk'));
+});
 
 test('Cellgent generations isolate cached authorization and a changed base stops open tabs', async t => {
   const b = browser(t);

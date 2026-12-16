@@ -1,7 +1,6 @@
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
-import { parseConfig } from '../shared/config.js';
 import type { AuthorizationContext } from '../shared/models.js';
 import { IT_REQUEST, messageFor } from '../shared/messages.js';
 import { ConnectionStore, connectionPage } from './store.js';
@@ -153,8 +152,7 @@ export function AuthorizationTail({ store, language = 'zh', ...props }: Authoriz
   return h('div', { 'data-dingtalk-authorization-tail': true, style: { display: 'contents' } },
     h(AuthorizationFeedback, { key: prompt.callId, store, language, sessionId: props.sessionId, callId: prompt.callId, reason: prompt.reason }));
 }
-export function apply(ctx: Context & { slots: SettingsSlots; connection: ClientConnection; locale: LocaleFace }, config: unknown): void {
-  parseConfig(config);
+export function apply(ctx: Context & { slots: SettingsSlots; connection: ClientConnection; locale: LocaleFace }): void {
   const tool = () => { ctx.effect(() => ctx.slots.register({ name: 'tool.call.toolview', key: 'dingtalk_call' }, (props: ToolProps) => h(LocalizedView, { locale: ctx.locale, render: language => h(ToolView, { ...props, language }) }))); };
   if (ctx.slots.inject) ctx.slots.inject('tool.call.toolview', tool);
   else tool();
