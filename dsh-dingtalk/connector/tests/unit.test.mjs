@@ -23,6 +23,42 @@ const baseEnv = (stateDir, overrides = {}) => ({
   DSH_CONNECTOR_LOOPBACK_PORT: '45123',
   ...overrides,
 })
+test('OAuth ticket routing requires complete OAuth settings and one delimited ASCII prefix', () => {
+  const env = baseEnv(tmpdir())
+  const configured = {
+    ...env,
+    DSH_CONNECTOR_OAUTH_PUBLIC_ORIGIN: 'https://connector.test',
+    DSH_CONNECTOR_OAUTH_LISTEN_PORT: '8787',
+    DSH_CONNECTOR_OAUTH_TRUSTED_ORIGINS: 'https://dsh.test',
+  }
+  assert.equal(parseConnectorConfig(env).oauth, undefined)
+  assert.equal(parseConnectorConfig(configured).oauth.ticketPrefix, undefined)
+  assert.throws(() => parseConnectorConfig({ ...env, DSH_CONNECTOR_OAUTH_TICKET_PREFIX: 'Route1_' }), /incomplete/)
+  for (const prefix of ['Route1_', 'A'.repeat(64) + '_']) {
+    assert.equal(
+      parseConnectorConfig({ ...configured, DSH_CONNECTOR_OAUTH_TICKET_PREFIX: prefix }).oauth.ticketPrefix,
+      prefix,
+    )
+  }
+  for (const prefix of [
+    '',
+    'short_',
+    'Route1',
+    'Route1__',
+    'Route1_sub_',
+    'Route1_\n',
+    'a b345_',
+    'abc?12_',
+    'abc&12_',
+    'abc%12_',
+    'ébc123_',
+    'A'.repeat(65) + '_',
+  ]) {
+    assert.throws(() => parseConnectorConfig({ ...configured, DSH_CONNECTOR_OAUTH_TICKET_PREFIX: prefix }), {
+      message: 'invalid DSH_CONNECTOR_OAUTH_TICKET_PREFIX',
+    })
+  }
+})
 test('configuration fails closed for transport, paths, OAuth origins and test seams', async () => {
   const isolated = await temporary()
   try {
@@ -216,6 +252,7 @@ test('server OAuth opens the official device login and ignores the old callback'
       reasonCode: 'invalid_request',
     })
     const ticket = new URL(start.authorizeUrl).searchParams.get('t')
+    assert.match(ticket, /^[A-Za-z0-9_-]{43}$/)
     assert.equal(
       (await call(`/dsh-dingtalk/start?t=${ticket}`)).status,
       403,
@@ -290,7 +327,7 @@ test('server OAuth opens the official device login and ignores the old callback'
     await oauth.dispose()
   }
 })
-test('server OAuth compares the exact public host:port and preserves a non-443 public port', async () => {
+test('server OAuth preserves the public port and requires the entire routed ticket', async () => {
   const port = await new Promise((done) => {
     const server = createServer()
     server.listen(0, '127.0.0.1', () => {
@@ -299,13 +336,14 @@ test('server OAuth compares the exact public host:port and preserves a non-443 p
     })
   })
   const oauth = new ServerOAuth(
-    {
-      publicOrigin: 'https://callback.test:8443',
-      trustedOrigins: ['https://dsh.test'],
-      clientId: 'synthetic-app',
-      scopes: 'openid corpid',
-      listenPort: port,
-    },
+    parseConnectorConfig(
+      baseEnv(tmpdir(), {
+        DSH_CONNECTOR_OAUTH_PUBLIC_ORIGIN: 'https://callback.test:8443',
+        DSH_CONNECTOR_OAUTH_TRUSTED_ORIGINS: 'https://dsh.test',
+        DSH_CONNECTOR_OAUTH_LISTEN_PORT: String(port),
+        DSH_CONNECTOR_OAUTH_TICKET_PREFIX: 'Route1_',
+      }),
+    ).oauth,
     deviceOperations(undefined, 'https://login.synthetic.test/device'),
     Date.now,
     'https://login.synthetic.test/oauth2/auth',
@@ -326,6 +364,17 @@ test('server OAuth compares the exact public host:port and preserves a non-443 p
     await oauth.listen()
     const start = await oauth.begin('caller-a', 'https://dsh.test', '/')
     const ticket = new URL(start.authorizeUrl).searchParams.get('t')
+    assert.match(start.transactionId, /^[A-Za-z0-9_-]{43}$/)
+    assert.match(start.authorizeUrl, /^https:\/\/callback\.test:8443\/dsh-dingtalk\/start\?t=Route1_[A-Za-z0-9_-]{43}$/)
+    assert.equal(Buffer.from(ticket.slice('Route1_'.length), 'base64url').length, 32)
+    for (const wrong of [ticket.slice('Route1_'.length), ticket.replace('Route1_', 'route1_')]) {
+      const response = await call(`/dsh-dingtalk/start?t=${wrong}`, {
+        host: 'callback.test:8443',
+        'x-forwarded-proto': 'https',
+      })
+      assert.equal(response.status, 400)
+      assert.equal(response.headers['set-cookie'], undefined)
+    }
     const withPort = await call(`/dsh-dingtalk/start?t=${ticket}`, {
       host: 'callback.test:8443',
       'x-forwarded-proto': 'https',
@@ -345,6 +394,8 @@ test('server OAuth compares the exact public host:port and preserves a non-443 p
       'x-forwarded-proto': 'https',
     })
     assert.equal(wrongPort.status, 403)
+    assert.equal(oauth.status(start.transactionId, 'caller-a').state, 'authorizing')
+    assert.equal(oauth.cancel(start.transactionId, 'caller-a').state, 'user_cancelled')
   } finally {
     await oauth.dispose()
   }

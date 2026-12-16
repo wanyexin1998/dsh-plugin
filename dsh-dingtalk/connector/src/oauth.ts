@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { ConnectionServiceError } from '../../enhancements/src/shared/models.js'
 import type { ConnectionStatus } from '../../enhancements/src/shared/models.js'
+import type { OAuthConfig } from './config.js'
 
 const random = () => randomBytes(32).toString('base64url')
 /** Official device-login window. The CLI waits about 15 minutes for the user to confirm. */
@@ -28,15 +29,7 @@ interface Transaction {
   controller: AbortController
   timer?: ReturnType<typeof setTimeout>
 }
-export interface ServerOAuthSettings {
-  publicOrigin: string
-  trustedOrigins: string[]
-  listenPort: number
-  tlsCert?: string
-  tlsKey?: string
-  /** Test-only barrier after login commits, used to inject a late cancellation. */
-  testFinalizeGate?: string
-}
+export type ServerOAuthSettings = OAuthConfig
 export interface DeviceLoginStart {
   prompt: Promise<{ userCode: string; verificationUrl: string }>
   completion: Promise<ConnectionStatus>
@@ -163,7 +156,7 @@ export class ServerOAuth {
       callerId,
       ownerOrigin: this.assertOrigin(origin),
       returnPath: this.validateReturnPath(returnPath),
-      ticket: random(),
+      ticket: (this.settings.ticketPrefix ?? '') + random(),
       expires: this.clock() + DEVICE_LOGIN_TTL_MS,
       consumed: false,
       result: { state: 'authorizing', reasonCode: 'authorization_pending' },

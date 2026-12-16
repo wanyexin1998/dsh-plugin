@@ -52,6 +52,7 @@ docker compose exec connector node /app/lib/main.mjs health
 - Connector 默认以 `unix` 传输监听私有卷内 `<callerId>/dsh.sock`；`oauth-tls` 通过 `network_mode: service:connector` 共享命名空间，Connector 只监听 `127.0.0.1:8787`，浏览器只经 HTTPS 代理访问。共享命名空间时端口发布写在 `connector` 服务上，代理服务不声明 `ports`；对外只暴露代理 TLS 端口，`8787`、管理面与业务 socket 均不发布。
 - 默认 Compose 不包含任何机器人 Stream 服务；`gateway.compose.yaml` 使用 `profiles: ["robot"]`，未显式启用时不会启动。
 - 反向代理必须设置 `X-Forwarded-Proto: https` 且 Host 与 `DSH_CONNECTOR_OAUTH_PUBLIC_ORIGIN` 完全一致；直连 HTTP、错误 Host、错误 Origin 均被拒绝（403）。
+- 多个 Connector 共用一个 HTTPS 入口时，可在各自的 `connector.env` 设置唯一的 `DSH_CONNECTOR_OAUTH_TICKET_PREFIX`，例如 `example1_`。前缀由 6 至 64 个 ASCII 字母或数字和一个末尾下划线组成，区分大小写，显式空值或格式错误会阻止启动。代理按 `/dsh-dingtalk/start` 的 `t` 值前缀选择实例，原样转发完整票据，禁止记录查询串。前缀是公开路由标记，后接 32 字节随机数的 Base64URL 编码。省略该变量时沿用无前缀票据，事务 ID 和设备登录流程保持不变。
 
 调用方（DSH）接入：把该调用方的 socket **目录** `<state>/sockets/caller-a` 挂载到调用方容器（例如 `/run/dsh-connector`），并设置：
 

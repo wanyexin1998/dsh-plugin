@@ -7,6 +7,8 @@ export interface OAuthConfig {
   publicOrigin: string
   listenPort: number
   trustedOrigins: string[]
+  /** Public routing marker for a shared HTTPS origin. The proxy forwards it intact. */
+  ticketPrefix?: string
   tlsCert?: string
   tlsKey?: string
   /** Test-only finalize barrier used to inject a cancellation after the exchange commit. */
@@ -62,6 +64,9 @@ const httpsOrigin = (value: string): string => {
   return url.origin
 }
 function parseOAuthEnv(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
+  const ticketPrefix = env.DSH_CONNECTOR_OAUTH_TICKET_PREFIX
+  if (ticketPrefix !== undefined && !/^[A-Za-z0-9]{6,64}_$/.test(ticketPrefix))
+    throw new Error('invalid DSH_CONNECTOR_OAUTH_TICKET_PREFIX')
   const names = [
     'DSH_CONNECTOR_OAUTH_PUBLIC_ORIGIN',
     'DSH_CONNECTOR_OAUTH_LISTEN_PORT',
@@ -69,7 +74,7 @@ function parseOAuthEnv(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
     'DSH_CONNECTOR_OAUTH_TLS_CERT',
     'DSH_CONNECTOR_OAUTH_TLS_KEY',
   ] as const
-  if (names.every((name) => !env[name])) return undefined
+  if (ticketPrefix === undefined && names.every((name) => !env[name])) return undefined
   const origin = env.DSH_CONNECTOR_OAUTH_PUBLIC_ORIGIN
   const trusted = env.DSH_CONNECTOR_OAUTH_TRUSTED_ORIGINS
   const port = env.DSH_CONNECTOR_OAUTH_LISTEN_PORT
@@ -105,6 +110,7 @@ function parseOAuthEnv(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
     publicOrigin,
     listenPort: integer('DSH_CONNECTOR_OAUTH_LISTEN_PORT', port, 8787, 1, 65535),
     trustedOrigins: normalized,
+    ...(ticketPrefix ? { ticketPrefix } : {}),
     ...(cert ? { tlsCert: cert, tlsKey: key! } : {}),
     ...(finalizeGate ? { testFinalizeGate: finalizeGate } : {}),
   }
