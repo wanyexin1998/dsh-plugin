@@ -43,7 +43,11 @@ LABEL org.opencontainers.image.title="dsh-dingtalk-connector" \
       org.opencontainers.image.description="Standalone server-side DWS Connector for @wanyexin1998/dsh-dingtalk" \
       org.opencontainers.image.version="0.2.0" \
       org.opencontainers.image.dws.version="${DWS_VERSION}"
-RUN groupadd --gid 10001 connector \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && test -s /etc/ssl/certs/ca-certificates.crt \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 10001 connector \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin connector
 COPY --from=dws-artifact /opt/dws/bin/dws /opt/dws/bin/dws
 RUN chown root:root /opt/dws/bin/dws && chmod 0555 /opt/dws/bin/dws
