@@ -66,7 +66,10 @@ export class ConnectionStore {
   private pollPromise: Promise<void> | undefined;
   private previewPromise: Promise<string | undefined> | undefined;
   private channel: BroadcastChannel | undefined;
-  private focus = () => { if (this.listeners.size) void this.refresh(); };
+  private focus = () => {
+    if (this.listeners.size && (!window.document?.hidden || this.snapshot.transaction || this.preparationContext)) void this.refresh();
+  };
+  private visibility = () => { if (!window.document.hidden) this.focus(); };
   private message = (event: MessageEvent) => {
     if (this.snapshot.transaction && event.origin === this.callbackOrigin && event.source === this.popup && event.data?.type === 'dsh-dingtalk:auth' && event.data?.transactionId === this.snapshot.transaction.transactionId) void this.poll();
   };
@@ -76,13 +79,14 @@ export class ConnectionStore {
     try { const cached = JSON.parse(sessionStorage.getItem(this.key) || '{}'); if (cached.preparing && !this.snapshot.transaction) { this.preparationContext = cached.context || {}; this.snapshot = { ...this.snapshot, preparing: true, pending: true }; } } catch {}
     window.addEventListener('message', this.message);
     window.addEventListener('focus', this.focus);
+    window.document?.addEventListener('visibilitychange', this.visibility);
     if (typeof BroadcastChannel !== 'undefined') { this.channel = new BroadcastChannel('dsh-dingtalk-invalidation' + this.page.suffix); this.channel.onmessage = () => { this.invalidateReads(); this.focus(); }; }
   }
   get = () => this.snapshot;
   subscribe = (listener: () => void) => {
     if (this.closed) return () => {};
     this.listeners.add(listener);
-    if (this.listeners.size === 1) void this.refresh();
+    if (this.listeners.size === 1) this.focus();
     return () => { this.listeners.delete(listener); if (!this.listeners.size) this.invalidateReads(); };
   };
   private current(generation: number) { return !this.closed && generation === this.generation; }
@@ -152,9 +156,6 @@ export class ConnectionStore {
     const status = await this.call('status', {}, this.bounded(signal)) as ConnectionStatus;
     if (this.current(generation) && !signal.aborted && !this.snapshot.transaction) this.acceptStatus(status);
   }
-  private scheduleStatus() {
-    if (!this.snapshot.transaction && this.listeners.size && !this.closed && !this.mutating) { clearTimeout(this.timer); this.timer = setTimeout(() => { void this.refresh(); }, this.preparationContext !== undefined ? 1000 : 15000); }
-  }
   refresh(manual = false): Promise<void> {
     if (this.closed || this.mutating) return Promise.resolve();
     if (manual) this.set({ actionRevision: (this.snapshot.actionRevision || 0) + 1 });
@@ -175,15 +176,18 @@ export class ConnectionStore {
         }
       }
     })().finally(() => {
-      if (this.refreshPromise === promise) { this.refreshPromise = undefined; this.readController = undefined; this.set({ refreshing: false }); this.scheduleStatus(); }
+      if (this.refreshPromise === promise) { this.refreshPromise = undefined; this.readController = undefined; this.set({ refreshing: false }); this.schedule(); }
     });
     this.refreshPromise = promise;
     return promise;
   }
   private schedule() {
     clearTimeout(this.timer);
-    if (this.snapshot.transaction && Date.parse(this.snapshot.transaction.expiresAt) <= Date.now()) { this.set({ transaction: undefined, fallback: undefined, status: { state: 'auth_timeout', reasonCode: 'auth_timeout' } }); this.persist(); this.scheduleStatus(); return; }
-    if (!this.closed && this.listeners.size && this.snapshot.transaction && !this.mutating) this.timer = setTimeout(() => { void this.poll(); }, 2000);
+    if (this.snapshot.transaction && Date.parse(this.snapshot.transaction.expiresAt) <= Date.now()) { this.set({ transaction: undefined, fallback: undefined, status: { state: 'auth_timeout', reasonCode: 'auth_timeout' } }); this.persist(); return; }
+    // Ordinary status reads launch DWS. Only in-progress preparation and authorization need a timer.
+    if (this.closed || !this.listeners.size || this.mutating) return;
+    if (this.snapshot.transaction) this.timer = setTimeout(() => { void this.poll(); }, 2000);
+    else if (this.preparationContext !== undefined) this.timer = setTimeout(() => { void this.refresh(); }, 1000);
   }
   poll(): Promise<void> {
     if (this.closed || this.mutating || !this.snapshot.transaction) return Promise.resolve();
@@ -191,7 +195,7 @@ export class ConnectionStore {
     const controller = new AbortController(); this.pollController = controller;
     this.set({ refreshing: true });
     const promise = this.pollOnce(this.generation, controller.signal).finally(() => {
-      if (this.pollPromise === promise) { this.pollPromise = undefined; this.pollController = undefined; this.set({ refreshing: false }); this.schedule(); this.scheduleStatus(); }
+      if (this.pollPromise === promise) { this.pollPromise = undefined; this.pollController = undefined; this.set({ refreshing: false }); this.schedule(); }
     });
     this.pollPromise = promise;
     return promise;
@@ -231,7 +235,7 @@ export class ConnectionStore {
       const value = await start as PreparationStatus;
       if (this.current(generation)) await this.applyPreparation(value, generation);
     } catch (error) { if (this.current(generation)) { popup?.close(); this.set({ preparing: false }); this.failure(error); } }
-    finally { if (this.preparationStart === start) this.preparationStart = undefined; this.scheduleStatus(); }
+    finally { if (this.preparationStart === start) this.preparationStart = undefined; this.schedule(); }
   }
   private cancelProvisional(provisional: ProvisionalAuthorization): Promise<unknown> {
     if (!provisional.cancellation) {
@@ -277,7 +281,6 @@ export class ConnectionStore {
       this.preparationContext = undefined;
       this.set({ pending: false, preparing: false, progress: undefined, status: { state: 'authorizing', reasonCode: 'authorization_pending' }, transaction: tx, fallback: popup && !popup.closed ? undefined : tx.authorizeUrl }); this.persist();
       if (popup && !popup.closed) popup.location.href = tx.authorizeUrl;
-      this.schedule();
     } catch (error) {
       popup?.close();
       if (this.current(generation)) {
@@ -292,7 +295,6 @@ export class ConnectionStore {
           // but never expose or navigate to the rejected authorization URL.
           this.set({ preparing: false, progress: undefined, ...(cleanupError && provisional ? { transaction: provisional.transaction, fallback: undefined, refreshError: reason(cleanupError) } : {}) });
           this.failure(error); this.persist();
-          if (cleanupError) this.schedule();
         }
       }
     }
@@ -331,7 +333,7 @@ export class ConnectionStore {
     }
     finally {
       this.mutating = false;
-      if (this.current(generation)) { this.set({ pending: false }); this.schedule(); this.scheduleStatus(); }
+      if (this.current(generation)) { this.set({ pending: false }); this.schedule(); }
     }
     if (cancelled && !preparing && this.current(generation)) { await this.refresh(); if (this.current(generation)) this.set({ error: 'user_cancelled' }); }
   }
@@ -365,9 +367,9 @@ export class ConnectionStore {
     }
     finally {
       this.mutating = false;
-      if (this.current(generation)) { this.set({ pending: false }); this.scheduleStatus(); }
+      if (this.current(generation)) { this.set({ pending: false }); this.schedule(); }
     }
     if (disconnected && this.current(generation)) await this.refresh();
   }
-  dispose() { if (this.closed) return; this.closed = true; this.generation++; this.controller.abort(); this.beginController?.abort(); this.invalidateReads(); window.removeEventListener('message', this.message); window.removeEventListener('focus', this.focus); this.channel?.close(); this.prompts.dispose(); this.listeners.clear(); this.popup = null; this.provisionalAuthorization = undefined; }
+  dispose() { if (this.closed) return; this.closed = true; this.generation++; this.controller.abort(); this.beginController?.abort(); this.invalidateReads(); window.removeEventListener('message', this.message); window.removeEventListener('focus', this.focus); window.document?.removeEventListener('visibilitychange', this.visibility); this.channel?.close(); this.prompts.dispose(); this.listeners.clear(); this.popup = null; this.provisionalAuthorization = undefined; }
 }

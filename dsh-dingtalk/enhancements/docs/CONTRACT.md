@@ -36,7 +36,7 @@ CallOptions 携带 Host 执行生命周期的 AbortSignal，以及可信会话 I
 
 配置类型保留 `mode=local|cellgent`。P0 加载时明确拒绝 cellgent，拒绝未知配置和非法 mode，不会静默切回 local。真实远端适配器和 Connector 均未实现；未来增加适配器时保持本服务契约，不在 Tool/Client/Skill 硬编码企业路径或身份。
 
-Host 注册由 Cordis fiber 持有。Client 用同一个 ConnectionStore 服务独立 settings.section 和 keyed tool.call.toolview；身份状态不从聊天文字推断。postMessage 只触发 Host 复查；验证 callback origin、popup source 和 transactionId，消息本身不能设置 connected。auth 轮询 2 秒且最多事务 TTL 120 秒；普通状态刷新 15 秒，取消订阅/卸载清理。会话卡片可单独隐藏，不退出 DSH、不伪造用户消息。
+Host 注册由 Cordis fiber 持有。Client 用同一个 ConnectionStore 服务独立 settings.section 和 keyed tool.call.toolview；身份状态不从聊天文字推断。postMessage 只触发 Host 复查；验证 callback origin、popup source 和 transactionId，消息本身不能设置 connected。准备阶段每秒查询一次，授权期间每 2 秒查询一次，事务有效期最多 120 秒。两者共用一个定时器，最后一个订阅解除时清理。普通状态不定时轮询。首个可见订阅、页面回到前台、窗口聚焦、跨页变更通知和手动刷新可触发查询，并发刷新共用一次请求。会话卡片可单独隐藏，不退出 DSH、不伪造用户消息。
 
 ## 当前验收边界
 

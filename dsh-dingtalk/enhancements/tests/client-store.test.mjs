@@ -198,15 +198,45 @@ test('connected account and last confirmation survive background refresh failure
   await store.refresh(); assert.equal(store.get().status, replacement); assert.equal(store.get().checkedAt, replacement.checkedAt); assert.equal(store.get().refreshError, undefined); unsubscribe();
 });
 
-test('15 second refresh and focus share the status request; unmount clears polling and reentry rechecks', async t => {
+test('idle subscriptions never poll DWS; visibility, focus and manual refresh share the next read', async t => {
   const b = browser(t); let calls = 0;
+  const doc = window.document = Object.assign(new EventTarget(), { hidden: true });
+  const visibility = () => doc.dispatchEvent(new Event('visibilitychange'));
   const store = managed(t, () => { calls++; return ok({ state: 'connected', account }); });
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const unsubscribe = store.subscribe(() => {}); await store.refresh(); assert.equal(calls, 1);
-  t.mock.timers.tick(14999); await turn(); assert.equal(calls, 1);
-  t.mock.timers.tick(1); b.emit('focus'); await store.refresh(); assert.equal(calls, 2);
-  unsubscribe(); t.mock.timers.tick(30000); b.emit('focus'); await turn(); assert.equal(calls, 2);
-  const again = store.subscribe(() => {}); await store.refresh(); assert.equal(calls, 3); again();
+  const unsubscribe = store.subscribe(() => {});
+  b.emit('focus'); await turn(); assert.equal(calls, 0);
+  doc.hidden = false; visibility(); await turn(); assert.equal(calls, 1);
+  const dismiss = store.subscribe(() => {}); dismiss();
+  t.mock.timers.tick(60000); await turn(); assert.equal(calls, 1);
+  doc.hidden = true; visibility(); t.mock.timers.tick(60000); await turn(); assert.equal(calls, 1);
+  doc.hidden = false; visibility(); b.emit('focus'); await store.refresh(true); assert.equal(calls, 2);
+  unsubscribe(); visibility(); b.emit('focus'); await turn(); assert.equal(calls, 2);
+  const again = store.subscribe(() => {}); await turn(); assert.equal(calls, 3); again();
+});
+
+test('preparation and authorization share one timer and stop after the final identity check', async t => {
+  browser(t);
+  const calls = [];
+  const store = managed(t, method => {
+    calls.push(method);
+    if (method === 'prepare-start') return ok({ state: 'running' });
+    if (method === 'prepare-status') return ok({ state: 'ready' });
+    if (method === 'begin') return ok(transaction());
+    if (method === 'callback-origin') return ok({ callbackOrigin: null });
+    return ok({ state: 'connected', account });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const unsubscribe = store.subscribe(() => {}); await turn();
+  await store.begin();
+  t.mock.timers.tick(999); await turn(); assert.deepEqual(calls, ['status', 'prepare-start']);
+  t.mock.timers.tick(1); await turn();
+  assert.deepEqual(calls.slice(2), ['prepare-status', 'begin', 'callback-origin']);
+  t.mock.timers.tick(1999); await turn(); assert.equal(calls.length, 5);
+  t.mock.timers.tick(1); await turn(); assert.deepEqual(calls.slice(5), ['transaction', 'status']);
+  assert.equal(store.get().transaction, undefined);
+  t.mock.timers.tick(60000); await turn(); assert.equal(calls.length, 7);
+  unsubscribe();
 });
 
 test('status timeouts settle even if transport ignores abort and never advance confirmation time', async t => {

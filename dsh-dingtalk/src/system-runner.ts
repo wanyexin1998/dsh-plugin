@@ -2,6 +2,7 @@ import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:
 import { createRequire } from 'node:module'
 
 import type { CommandResult, CommandRunner } from './setup.js'
+import { dwsProbeEnvironment } from './tools.js'
 
 const { sync: spawnSync } = createRequire(import.meta.url)('cross-spawn') as {
   sync(command: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string>
@@ -13,7 +14,7 @@ export class SystemRunner implements CommandRunner {
       encoding: 'utf8',
       timeout: 120_000,
       maxBuffer: 10 * 1024 * 1024,
-      env: process.env,
+      env: command === 'dws' ? dwsProbeEnvironment(process.env) : process.env,
     })
     return {
       code: result.status ?? (result.error ? 127 : 1),

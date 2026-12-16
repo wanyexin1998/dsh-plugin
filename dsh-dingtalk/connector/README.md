@@ -40,7 +40,7 @@ docker compose up -d connector
 docker compose exec connector node /app/lib/main.mjs health
 ```
 
-浏览器授权需要 HTTPS：用 `oauth-tls` 服务（与 Connector 共享网络命名空间，Connector 仍只监听 `127.0.0.1:8787`）终止 TLS，证书通过挂载目录提供。
+浏览器授权需要 HTTPS。用 `oauth-tls` 服务终止 TLS，证书通过挂载目录提供。代理与 Connector 共享网络命名空间，Connector 仍只监听 `127.0.0.1:8787`。保留 Compose 的 `init: true`。重建或重启时先停代理，等 Connector 健康后再恢复代理，详见[部署步骤](docs/DEPLOYMENT.md)。
 
 ## 调用方接入（插件远端模式）
 

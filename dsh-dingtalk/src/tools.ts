@@ -29,9 +29,30 @@ export interface ToolsOptions extends DingTalkAppCredentials {
   log(line: string): void
 }
 
-function run(cmd: string, args: string[], timeoutMs = 10_000): Promise<{ code: number | null; stdout: string }> {
+/** Local setup and channel probes use the operator's DWS profile, proxy and trust store. */
+export function dwsProbeEnvironment(source: NodeJS.ProcessEnv, allowAppCredentials = true): NodeJS.ProcessEnv {
+  const system =
+    /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME)$/i
+  const network = /^(HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE)$/i
+  const profile = /^DWS_(CONFIG_DIR|KEYCHAIN_DIR|DISABLE_KEYCHAIN|PROFILE|CHANNEL|SERVERS_URL|NO_UPDATE_CHECK|LANG)$/i
+  const env = Object.fromEntries(
+    Object.entries(source).filter(([key]) => system.test(key) || network.test(key) || profile.test(key)),
+  )
+  if (allowAppCredentials && source.DWS_CLIENT_ID && source.DWS_CLIENT_SECRET) {
+    env.DWS_CLIENT_ID = source.DWS_CLIENT_ID
+    env.DWS_CLIENT_SECRET = source.DWS_CLIENT_SECRET
+  }
+  env.DO_NOT_TRACK = '1'
+  return env
+}
+
+function run(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs = 10_000,
+): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] })
+    const child = spawn('dws', args, { env, stdio: ['ignore', 'pipe', 'ignore'] })
     let stdout = ''
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
     child.stdout.on('data', (d) => {
@@ -62,7 +83,8 @@ export class DwsTools {
     const { log } = this.opts
     this.status.enabled = true
 
-    const version = await run('dws', ['--version'])
+    const env = dwsProbeEnvironment(process.env, this.opts.exposeCredentials !== false)
+    const version = await run(['--version'], env)
     this.status.dwsFound = version.code === 0
     if (this.status.dwsFound) {
       this.status.dwsVersion = version.stdout.trim().split('\n')[0]
@@ -71,7 +93,7 @@ export class DwsTools {
       return this.status
     }
 
-    const auth = await run('dws', ['auth', 'status', '--format', 'json'])
+    const auth = await run(['auth', 'status', '--format', 'json'], env)
     this.status.authed = auth.code === 0
     if (!this.status.authed) {
       log('tools: dws 未登录 — 在本机执行 `dws auth login` 完成个人授权后重启；工具将以登录用户本人身份执行')

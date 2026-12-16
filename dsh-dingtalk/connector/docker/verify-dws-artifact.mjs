@@ -104,7 +104,7 @@ writeFileSync(output, binary, { mode: 0o555 })
 const versioned = spawnSync(output, ['--version'], {
   encoding: 'utf8',
   timeout: 60000,
-  env: { PATH: process.env.PATH, DWS_NO_UPDATE_CHECK: '1' },
+  env: { PATH: process.env.PATH, DWS_NO_UPDATE_CHECK: '1', DO_NOT_TRACK: '1' },
 })
 const line = (versioned.stdout || '').split('\n')[0].trim()
 if (versioned.status !== 0 || !line.startsWith(`dws version v${version} (${commit},`))

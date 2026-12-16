@@ -12,6 +12,8 @@ export function processEnvironment(settings: LocalSettings): NodeJS.ProcessEnv {
   const allowed = new Set(['path', 'pathext', 'systemroot', 'windir', 'comspec', 'temp', 'tmp', 'home',
     'userprofile', 'appdata', 'localappdata', 'programfiles', 'programfiles(x86)', 'programdata', 'os']);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key.toLowerCase())));
+  // DWS 1.0.66 otherwise starts a detached telemetry worker even for --version.
+  env.DO_NOT_TRACK = '1';
   env.DWS_NO_UPDATE_CHECK = '1'; env.DWS_LANG = 'zh';
   // Official audit records command parameters, including search terms. This plugin
   // never persists business arguments; an inherited forwarding URL is also stripped.

@@ -68,6 +68,21 @@ DSH_DINGTALK_TRUSTED_ORIGINS=https://dsh.example.com
 
 绑定创建：生产入口是管理面 `admin bind --caller <callerId> --corp <corpId> --user <userId>`（`POST /admin/v1/bindings`，admin token）。Cellgent 把该席位已经掌握的钉钉身份绑上，`callerId` 匹配 `^[a-z0-9][a-z0-9-]{1,62}$`。`admin test-bind` 只在 `DSH_CONNECTOR_TEST_IDENTITY=1` 时接受 `test-*` 合成身份，禁止用于真实用户。见 `docs/CELLGENT-INTERFACE.md`。
 
+### 更新、重启和回退
+
+保留私有卷。先确认没有执行中的授权或写操作。Compose 的 `init: true` 让容器的 PID 1 回收孤儿进程。用其他方式启动时也要提供 init，例如 `docker run --init`。修改 init 或镜像后必须重建容器。
+
+`oauth-tls` 共享连接器的网络命名空间。先停代理，再重建连接器，健康检查通过后重建代理，避免代理仍指向旧的回环接口。其他同网授权转发服务按相同顺序处理。
+
+```bash
+docker compose stop oauth-tls
+docker compose up -d --force-recreate --wait connector
+docker compose up -d --no-deps --force-recreate oauth-tls
+docker compose exec connector node /app/lib/main.mjs health
+```
+
+仅重启同一容器时也先停代理，重启连接器并等到健康后再启动代理。核对代理和连接器共享同一个网络命名空间。通过 HTTPS 访问不带票据的 `/dsh-dingtalk/start` 应得到 HTTP 400，若返回 502 则检查代理是否已重新加入连接器网络。此检查只验证入口和拒绝路径。另行确认既有业务 socket 可用，并在正常查询后检查容器中没有持续累积的 DWS 僵尸进程。回退时切换回原镜像摘要，保留原卷并按同样顺序重建。
+
 停止：
 
 ```bash
@@ -121,6 +136,7 @@ REQUIRE_NGINX=1 NGINX_BIN=/path/to/nginx node --test tests/nginx-logging.test.mj
 
 DWS 子进程不继承宿主的任意环境变量，仅继承白名单变量与显式配置：
 
+- 插件在 DWS 子进程中显式设置 `DO_NOT_TRACK=1`，阻止固定版本的 CLI 启动独立遥测进程。容器环境中的同名变量不透传。要更新此行为，需从修改后的源码重建连接器镜像。
 - `DSH_CONNECTOR_PROXY_URL`（http/https 代理）会写入子进程的 `HTTPS_PROXY/HTTP_PROXY`（含小写形式）；`DSH_CONNECTOR_NO_PROXY` 写入 `NO_PROXY`。不设置时按直连处理，不默认全网放行。
 - DWS API 走 HTTPS + MCP endpoint（`mcp.dingtalk.com`、企业 MCP 域名）与钉钉登录域名；必须允许这些出网目标。
 - 现有 gateway 的 WebSocket/Stream 连接由 gateway 进程负责，与 Connector 分进程；其代理/直连能力按 gateway 现有实现单独核对，不由 Connector 代管。

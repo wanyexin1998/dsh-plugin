@@ -16,6 +16,27 @@ import {
   upsertWebProfileAccount,
   updateWebProfileConfig,
 } from '../lib/setup-state.js'
+import { dwsProbeEnvironment } from '../lib/tools.js'
+
+test('setup and channel DWS probes inherit profile paths without ambient secrets or telemetry overrides', () => {
+  const source = {
+    Path: 'bin',
+    DWS_CONFIG_DIR: 'fixture',
+    DO_NOT_TRACK: '0',
+    DWS_CLIENT_SECRET: 'synthetic',
+    OTHER: 'x',
+  }
+  assert.deepEqual(dwsProbeEnvironment(source), { Path: 'bin', DWS_CONFIG_DIR: 'fixture', DO_NOT_TRACK: '1' })
+  assert.equal(source.DO_NOT_TRACK, '0')
+})
+
+test('local DWS probes keep proxies, trust roots and complete single-account credentials', () => {
+  const network = { https_proxy: 'http://proxy.test', NO_PROXY: 'localhost', SSL_CERT_FILE: '/fixtures/ca.pem' }
+  const pair = { DWS_CLIENT_ID: 'fixture', DWS_CLIENT_SECRET: 'synthetic' }
+  const env = { ...network, ...pair, OTHER_SECRET: 'unused' }
+  assert.deepEqual(dwsProbeEnvironment(env), { ...network, ...pair, DO_NOT_TRACK: '1' })
+  assert.deepEqual(dwsProbeEnvironment(env, false), { ...network, DO_NOT_TRACK: '1' })
+})
 
 class FakeUi {
   messages = []

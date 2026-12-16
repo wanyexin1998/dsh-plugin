@@ -129,7 +129,12 @@ export const dwsLock = resolve(PACKAGE_ROOT, 'enhancements/dws.lock.json')
 export const artifactAvailable = existsSync(dwsBinary)
 export function dwsVersion() {
   try {
-    return execFileSync(dwsBinary, ['--version'], { encoding: 'utf8' }).split('\n')[0].trim()
+    return execFileSync(dwsBinary, ['--version'], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, DWS_NO_UPDATE_CHECK: '1', DO_NOT_TRACK: '1' },
+    })
+      .split('\n')[0]
+      .trim()
   } catch {
     return ''
   }

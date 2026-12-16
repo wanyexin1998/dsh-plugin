@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { basename, dirname, join } from 'node:path'
 
 const args = process.argv.slice(2)
+if (process.env.DO_NOT_TRACK !== '1') throw new Error('Connector must disable DWS telemetry')
 const configDir = process.env.DWS_CONFIG_DIR || process.cwd()
 mkdirSync(configDir, { recursive: true })
 // Test-only invocation trace (no stdin, so no auth code is recorded).

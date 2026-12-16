@@ -30,10 +30,11 @@ docker run --rm -v dsh-dingtalk_gateway-state:/data:ro -v "$PWD":/backup \
 2. 停止新 Connector，清空卷内容后解包备份（保持 `0600/0700` 权限，属主为 `10001:10001`）：
 
 ```bash
-docker compose stop connector
+docker compose stop oauth-tls connector
 docker run --rm -v dsh-dingtalk_connector-state:/data -v "$PWD":/backup \
   alpine sh -c 'rm -rf /data/* /data/.[!.]* 2>/dev/null; tar -xzf /backup/connector-state-<ts>.tgz -C /data && chown -R 10001:10001 /data && chmod 0700 /data'
-docker compose up -d connector
+docker compose up -d --wait connector
+docker compose up -d --no-deps --force-recreate oauth-tls
 ```
 
 3. 恢复后逐一验证：`health`、每个调用方 `status`、以及一次已允许的查询。若 DWS 判定 token 过期，需要重新授权；此时 `status` 返回 `not_connected`/`token_refresh_pending`，不会静默切换到其他账号。

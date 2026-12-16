@@ -63,6 +63,11 @@ test('production discovery rejects absent/tampered binaries; no PATH fallback or
     const old = process.env.DWS_CLIENT_SECRET; process.env.DWS_CLIENT_SECRET = 'never-inherit';
     try { assert.equal(processEnvironment({}).DWS_CLIENT_SECRET, undefined); }
     finally { if (old === undefined) delete process.env.DWS_CLIENT_SECRET; else process.env.DWS_CLIENT_SECRET = old; }
+    const tracking = process.env.DO_NOT_TRACK; process.env.DO_NOT_TRACK = '0';
+    try {
+      assert.equal(processEnvironment({}).DO_NOT_TRACK, '1');
+      assert.equal(process.env.DO_NOT_TRACK, '0');
+    } finally { if (tracking === undefined) delete process.env.DO_NOT_TRACK; else process.env.DO_NOT_TRACK = tracking; }
     assert.equal(processEnvironment({}).DWS_AUDIT, '0');
     assert.equal(processEnvironment({}).DWS_KEYCHAIN_TEST_NAMESPACE, undefined);
   } finally { await isolated.dispose(); }

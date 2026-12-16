@@ -41,6 +41,7 @@ test('deployment templates reference files that exist and keep the gateway off b
 test('shared network namespace publishes only the proxy TLS port on the namespace owner', () => {
   const connectorService = section(compose, '  connector:', '  oauth-tls:')
   const proxyService = section(compose, '  oauth-tls:', '\nvolumes:')
+  assert.match(connectorService, /^    init: true$/m)
   assert.match(connectorService, /ports:/)
   assert.match(connectorService, /'?\$\{OAUTH_PUBLIC_PORT:-443\}:8443'?/)
   assert.match(proxyService, /network_mode:\s*'service:connector'/)

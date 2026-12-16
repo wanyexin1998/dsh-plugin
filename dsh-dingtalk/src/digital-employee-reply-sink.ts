@@ -86,8 +86,9 @@ interface DwsDigitalEmployeeReplySinkOptions {
 export function sanitizedDwsEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result = { ...env }
   for (const key of Object.keys(result)) {
-    if (/(TOKEN|AUTH_?CODE|SECRET|PASSWORD|CREDENTIAL)/i.test(key) || key === 'DWS_DUMP_RAW') delete result[key]
+    if (/(TOKEN|AUTH_?CODE|SECRET|PASSWORD|CREDENTIAL)|^(DWS_DUMP_RAW|DO_NOT_TRACK)$/i.test(key)) delete result[key]
   }
+  result.DO_NOT_TRACK = '1'
   return result
 }
 

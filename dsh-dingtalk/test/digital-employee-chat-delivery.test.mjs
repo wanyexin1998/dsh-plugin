@@ -6,7 +6,13 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { DwsDigitalEmployeeReplySink } from '../lib/digital-employee-reply-sink.js'
+import { DwsDigitalEmployeeReplySink, sanitizedDwsEnvironment } from '../lib/digital-employee-reply-sink.js'
+
+test('digital employee DWS children disable telemetry without inheriting secrets', () => {
+  const env = { DO_NOT_TRACK: '0', DWS_CLIENT_SECRET: 'synthetic', DWS_CONFIG_DIR: 'fixture' }
+  assert.deepEqual(sanitizedDwsEnvironment(env), { DO_NOT_TRACK: '1', DWS_CONFIG_DIR: 'fixture' })
+  assert.equal(env.DO_NOT_TRACK, '0')
+})
 
 const employee = {
   agentUuid: 'fixture-employee',
